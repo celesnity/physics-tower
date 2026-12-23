@@ -3,6 +3,8 @@ name = "physics-tower"
 version = "0.1.0"
 description = "A transformer that forecasts the sensors of a machine from their past and the planned commands"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["torch>=2.4", "numpy"]
 
@@ -10,7 +12,7 @@ dependencies = ["torch>=2.4", "numpy"]
 dev = ["pytest>=8", "ruff"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
