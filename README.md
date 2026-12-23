@@ -92,4 +92,4 @@ The design builds on [Chronos-2](https://arxiv.org/abs/2510.15821) for attention
 
 ## Licence
 
-No licence has been chosen yet. Until a licence file is added, all rights are reserved.
+The code is under the [Apache License 2.0](LICENSE).
