@@ -1,0 +1,30 @@
+[project]
+name = "physics-tower"
+version = "0.1.0"
+description = "A transformer that forecasts the sensors of a machine from their past and the planned commands"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["torch>=2.4", "numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["physics_tower"]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 90
+lint.select = ["F", "E", "W", "C90", "I", "N", "D", "UP", "PL", "ANN", "TID"]
+lint.ignore = ["D203", "D213"]
+
+[tool.ruff.lint.pylint]
+max-args = 10
