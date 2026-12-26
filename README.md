@@ -2,7 +2,7 @@
 
 A transformer that forecasts the sensors of a machine from their past and from the commands planned for it. It has 30 million parameters at the default size, and each machine can bring its own list of sensors and commands.
 
-This repository holds the model, the pretraining script and the tests. It holds no trained weights and no training data.
+This repository holds the model, the pretraining script, a small [gate](#the-gate) behind the model, and the tests. It holds no trained weights and no training data.
 
 | | |
 |---|---|
@@ -67,6 +67,57 @@ To ask a what-if question, change the `future` of a command and forecast again.
 
 A source is a folder with `train.npz`, `val.npz` and `manifest.json`. [`logs.py`](physics_tower/logs.py) describes the fields and checks them. [`make_tiny_logs.py`](examples/make_tiny_logs.py) writes a complete example. Episodes need at least 352 steps at the default sizes, and gaps are NaN. The trainer reads the first 16 signals, sensors before commands, and drops the rest without a message. Raise `--max-series` for a larger machine. Train on healthy operation only if you plan to detect faults from the forecast error.
 
+## The gate
+
+A tower is not always the best answer. On a machine that repeats a cycle, or one that is nearly linear, something simpler can be closer. The gate is a small network behind a trained tower. For every sensor and every sixth of the forecast it mixes five answers:
+
+- the tower
+- a linear model fitted on the past of this window
+- the last cycle written on
+- the last value
+- the mean of the past
+
+It sets the weights from how each answer did on the last 96 steps of the past. The tower itself is not changed. The gate works with 256 steps of past and 96 steps ahead.
+
+No weights are included, neither of the tower nor of the gate. You fit both on your own logs. This toy run follows the training command above and shows only that the parts work together:
+
+```bash
+python examples/make_tiny_logs.py data/tiny-b
+python -m physics_tower.gate_fit --run runs/tiny \
+  --source data/tiny --source data/tiny-b --out runs/gate.pt
+```
+
+```python
+import numpy as np
+from physics_tower.gate import GatedForecaster
+
+model = GatedForecaster.load("runs/tiny", "runs/gate.pt", device="cpu")
+names = ["Pressure", "Oil_temperature", "Motor_current", "Compressor_on"]
+x = np.random.default_rng(0).normal(size=(1, 4, 256 + 96))  # sensors first
+quantiles, weights = model.forecast(x, sensors=3, names=names, step_seconds=10)
+```
+
+For real use, fit the gate on machines that the tower was not trained on, or it learns to trust the tower too much. [`gate_fit.py`](physics_tower/gate_fit.py) describes the weights and families of the sources.
+
+### Measured result
+
+We fitted a gate behind a tower of the default size and tested it on twelve public sets of recordings from real machines. The training data of the tower and of the gate is not part of this release, so the numbers cannot be reproduced from this repository alone. The table gives the mean absolute error over that of holding the last value, as a geometric mean over the sets. Lower is better.
+
+| Sets | Tower alone | With the gate | Change, 95% interval |
+|---|---|---|---|
+| Seven daily sets | 0.745 | 0.604 | -18.8% [-20.7, -16.6] |
+| Five final sets | 0.590 | 0.567 | -3.8% [-5.2, -2.3] |
+| Final sets without MetroPT-3 | 0.783 | 0.749 | -4.3% [-6.0, -2.5] |
+
+The limits of this result:
+
+- Most of the gain on the daily sets comes from two sets with cycles. On the other ten sets the error falls by about 4%.
+- MetroPT-3 is shown apart because the tower was very likely trained on data from the same compressor.
+- Without MetroPT-3 the gate does not beat the Chronos models on the final sets. It is level with Chronos-2-small (-2.7% [-5.4, 0.1]) and behind Chronos-3-tiny (5.2% more error [2.7, 8.0]).
+- On the daily sets it is level with Chronos-2-small (-3.8% [-9.9, 1.8]) and behind Chronos-3-tiny (6.4% more error [1.8, 13.3]).
+- We had used these twelve sets many times to compare earlier models, so they are not a fresh test.
+- Where a controller sets a command in answer to a sensor, the forecast can take the effect for the cause. Do not use it to predict what happens when an operator overrides a controller.
+
 ## How it works
 
 1. Each signal is shifted and divided by its own mean and spread.
@@ -84,6 +135,10 @@ Pretraining hides all future sensor values and 15% of the past patches. With `--
 | [`train.py`](physics_tower/train.py) | Batches, losses, training loop |
 | [`forecast.py`](physics_tower/forecast.py) | Load a run and forecast raw windows |
 | [`logs.py`](physics_tower/logs.py) | Log folder format |
+| [`gate.py`](physics_tower/gate.py) | The five answers, the gate, gated forecasts |
+| [`gate_fit.py`](physics_tower/gate_fit.py) | Fit a gate on log folders |
+| [`fitted.py`](physics_tower/fitted.py) | Linear model fitted on the past of one window |
+| [`copying.py`](physics_tower/copying.py) | Last cycle of a signal, written on |
 | [`sigreg.py`](physics_tower/sigreg.py) | Term that keeps the hidden states from collapsing |
 
 ## Related work
