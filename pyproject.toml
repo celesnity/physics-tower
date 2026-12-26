@@ -27,6 +27,7 @@ testpaths = ["tests"]
 line-length = 90
 lint.select = ["F", "E", "W", "C90", "I", "N", "D", "UP", "PL", "ANN", "TID"]
 lint.ignore = ["D203", "D213"]
+lint.per-file-ignores = { "tests/*" = ["PLR2004"] }
 
 [tool.ruff.lint.pylint]
 max-args = 10
