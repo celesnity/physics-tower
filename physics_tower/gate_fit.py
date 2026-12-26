@@ -138,9 +138,16 @@ class Table:
         """Return the error of every folder over that of the last value."""
         return self.per_folder(error) / self.last.clamp(min=LEAST)
 
+    def judged(self) -> torch.Tensor:
+        """Return the weight of every folder in the score, 0 where nothing moves ahead."""
+        w = self.weight * (self.last > LEAST)
+        if not w.sum() > 0:
+            raise ValueError("no folder has both a weight and a sensor that moves")
+        return w
+
     def score(self, ratio: torch.Tensor) -> float:
         """Return the weighted geometric mean of the ratios over the folders."""
-        w = self.weight * (self.last > LEAST)
+        w = self.judged()
         return float(torch.exp((w * ratio.clamp(min=LEAST).log()).sum() / w.sum()))
 
 
@@ -168,12 +175,16 @@ def fit(  # noqa: PLR0913 (the data, the setting and what to watch)
     """
     torch.manual_seed(seed)
     rows = torch.nonzero(use[table.folder]).flatten()
+    if not len(rows):
+        raise ValueError("the folders to fit on have no usable sensor")
     seen = table.sight[rows]
     mean, spread = seen.mean((0, 1)), seen.std((0, 1)).clamp(min=0.05)
     scaled = ((table.sight - mean) / spread).clamp(-6, 6)
     net = network(scaled.shape[-1], shape)
     opt = torch.optim.AdamW(net.parameters(), 3e-3, weight_decay=0.05)
     weight = table.weight * use * (table.last > LEAST)
+    if not weight.sum() > 0:
+        raise ValueError("no folder to fit on has both a weight and a sensor that moves")
     on = weight > 0
     weight = weight[on] / weight.sum()
     last = errors(torch.zeros_like(table.truth), table.truth)
@@ -204,6 +215,7 @@ def pick_setting(table: Table) -> tuple[float, str, int]:
     families = sorted(set(table.families))
     if len(families) < 2:  # noqa: PLR2004
         raise ValueError("the gate needs folders of at least two families")
+    table.judged()  # refuse before the first fit
     parts = min(PARTS, len(families))
     order = np.random.default_rng(0).permutation(len(families))
     of = {f: int(k) % parts for f, k in zip(families, order, strict=True)}

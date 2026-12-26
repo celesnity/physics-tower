@@ -166,8 +166,8 @@ def gate_inputs(
         -1,
     )
     width = np.clip((quantiles[..., -1] - quantiles[..., 0]) / unit, 0, WORST)
-    width = width.reshape(n, sensors, BLOCKS, -1).mean(-1)
-    blocks = z.reshape(n, sensors, len(ANSWERS), BLOCKS, -1)
+    width = width.reshape(n, sensors, BLOCKS, AHEAD // BLOCKS).mean(-1)
+    blocks = z.reshape(n, sensors, len(ANSWERS), BLOCKS, AHEAD // BLOCKS)
     apart = np.abs(blocks[:, :, :1] - blocks[:, :, 1:]).mean(-1)
     sight = np.concatenate(
         [
@@ -209,7 +209,8 @@ def network(inputs: int, shape: str) -> nn.Module:
 
 def blend(weights: torch.Tensor, answers: torch.Tensor) -> torch.Tensor:
     """Return ``(R, 96)``: weights ``(R, 6, 5)`` on answers ``(R, 5, 96)``."""
-    blocks = answers.view(*answers.shape[:2], weights.shape[1], -1)
+    steps = answers.shape[2] // weights.shape[1]
+    blocks = answers.view(*answers.shape[:2], weights.shape[1], steps)
     return torch.einsum("rbk,rkbt->rbt", weights, blocks).flatten(1)
 
 
@@ -292,6 +293,8 @@ def _run_tower(  # noqa: PLR0913 (the tower and one set of windows)
     step_seconds: float,
     batch_size: int,
 ) -> np.ndarray:
+    if not len(x):
+        return np.empty((0, sensors, AHEAD, len(LEVELS)), np.float32)
     device = next(tower.parameters()).device
     out = []
     for i in range(0, len(x), batch_size):

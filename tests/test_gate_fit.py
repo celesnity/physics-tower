@@ -15,6 +15,7 @@ from physics_tower.gate_fit import (
     Table,
     draw_windows,
     errors,
+    fit,
     fit_gate,
     main,
     read_source,
@@ -94,6 +95,33 @@ def test_one_family_cannot_be_left_out() -> None:
         fit_gate([Folder(inputs(0), "a"), Folder(inputs(1), "a")])
 
 
+def test_folders_that_cannot_be_judged_are_refused_before_the_fit() -> None:
+    """Without movement or weight the score is no number, so no gate is saved."""
+    still = [Folder(inputs(i) | {"truth": np.zeros((8, 3, AHEAD), np.float32)}, f"k{i}")
+             for i in range(2)]  # fmt: skip
+    unweighted = [Folder(inputs(i), f"k{i}", 0.0) for i in range(2)]
+    unusable = [Folder(inputs(i) | {"usable": np.zeros((8, 3), bool)}, f"k{i}")
+                for i in range(2)]  # fmt: skip
+    for folders in (still, unweighted, unusable):
+        with pytest.raises(ValueError, match="no folder"):
+            fit_gate(folders)
+        with pytest.raises(ValueError, match="no folder"):
+            Table(folders).score(torch.ones(2))
+
+
+def test_a_fit_without_a_single_row_is_refused() -> None:
+    """One family has no usable sensor: nothing is left when the other is held out."""
+    empty = Folder(inputs(0) | {"usable": np.zeros((8, 3), bool)}, "a")
+    with pytest.raises(ValueError, match="no usable sensor"):
+        fit(
+            Table([empty, Folder(inputs(1), "b")]),
+            torch.tensor([True, False]),
+            "line",
+            1,
+            0,
+        )
+
+
 def test_the_command_writes_a_gate_that_forecasts(tmp_path: Path) -> None:
     """From two log folders and a run folder to gated quantiles."""
     config = LpmConfig(width=32, heads=2, head_dim=16, ffn=64, blocks=2)
@@ -110,3 +138,20 @@ def test_the_command_writes_a_gate_that_forecasts(tmp_path: Path) -> None:
     w = draw_windows(tmp_path / "a", "val", 2, np.random.default_rng(0))
     q, _ = model.forecast(w["x"], w["sensors"], w["names"], w["step_seconds"])
     assert q.shape == (2, 3, AHEAD, 9) and np.isfinite(q).all()
+
+
+def test_a_left_out_family_needs_others_that_can_be_judged() -> None:
+    """A fold that would train on nothing is refused; one spare folder more is enough."""
+    good, other = Folder(inputs(0), "a"), Folder(inputs(1), "b")
+    unweighted = Folder(inputs(2), "c", 0.0)
+    still = Folder(inputs(3) | {"truth": np.zeros((8, 3, AHEAD), np.float32)}, "c")
+    for useless in (unweighted, still):
+        table = Table([good, useless])
+        table.judged()  # the folders together can be judged, the fold cannot
+        with pytest.raises(ValueError, match="no folder to fit on"):
+            fit(table, torch.tensor([False, True]), "line", 1, 0)
+        with pytest.raises(ValueError, match="no folder to fit on"):
+            fit_gate([good, useless])
+        fit(
+            Table([good, other, useless]), torch.tensor([False, True, True]), "line", 1, 0
+        )

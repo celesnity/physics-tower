@@ -228,3 +228,23 @@ def test_tower_and_gate_together_never_read_the_future_of_a_sensor() -> None:
     assert np.allclose(w.sum(-1), 1)
     with pytest.raises(ValueError, match="windows must be"):
         model.forecast(x[..., 1:], S, NAMES, 10.0)
+
+
+def test_a_machine_without_commands_goes_through_the_gate() -> None:
+    """The weights are those of the gate, not all of it on the tower."""
+    tower, x = noisy_tower(), windows()[:, :S]
+    q, w = GatedForecaster(tower, only("cycle")).forecast(x, S, NAMES[:S], 10.0)
+    alone = tower_quantiles(tower, x, S, NAMES[:S], 10.0)
+    assert np.allclose(w[..., ANSWERS.index("cycle")], 1)
+    assert not np.allclose(q, alone)
+    assert np.abs(q[:, 0, :, 4] - x[:, 0, PAST:]).max() < 0.05  # the cycle itself
+
+
+@pytest.mark.parametrize("series", [V, S])
+def test_no_windows_give_an_empty_forecast(series: int) -> None:
+    """An empty batch has the shape of a forecast, with and without commands."""
+    x, names = windows()[:0, :series], NAMES[:series]
+    assert tower_quantiles(noisy_tower(), x, S, names, 10.0).shape == (0, S, AHEAD, 9)
+    q, w = GatedForecaster(noisy_tower(), only("tower")).forecast(x, S, names, 10.0)
+    assert q.shape == (0, S, AHEAD, 9) and w.shape == (0, S, BLOCKS, len(ANSWERS))
+    assert q.dtype == w.dtype == np.float32
