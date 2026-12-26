@@ -36,6 +36,22 @@ python -m physics_tower.train --source data/tiny@1 --out runs/tiny \
 
 The run folder then holds `weights.pt` and `lpm.json`.
 
+Two options of the trainer matter for a real run:
+
+- `--machines 4` draws the windows of one step from four sources instead of one. The batch size must be a multiple of it. The default is 1.
+- `--reference-scale-share` scales a share of the windows by a longer reference, the mean and spread of the episode. This reference stops where the forecast begins, because no model in use knows the later steps. Earlier versions of this code read the whole episode, and `--no-reference-until-forecast` brings that back.
+
+We measured both on short runs of 12,000 steps, each against the same run without the change. The data of these runs is not part of this release. The table gives the change in forecast error, so a minus is better.
+
+| Change | Seven daily public sets | Five final public sets | Ten machines never seen in training | Seeds |
+|---|---|---|---|---|
+| Four machines in a step | -9.6% | -5.8% | -2.2% | 1 |
+| Reference from the past only | -3.4% | +1.05% | about level | 2 |
+
+One or two seeds are little evidence, and the two changes were not tested together. The past-only reference is the default because it is correct, not because of its score.
+
+A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`.
+
 ## Forecast
 
 ```python
@@ -101,7 +117,7 @@ For real use, fit the gate on machines that the tower was not trained on, or it 
 
 ### Measured result
 
-We fitted a gate behind a tower of the default size and tested it on twelve public sets of recordings from real machines. The training data of the tower and of the gate is not part of this release, so the numbers cannot be reproduced from this repository alone. The table gives the mean absolute error over that of holding the last value, as a geometric mean over the sets. Lower is better.
+We fitted a gate behind a tower of the default size and tested it on twelve public sets of recordings from real machines. The training data of the tower and of the gate is not part of this release, so the numbers cannot be reproduced from this repository alone. The tower was trained before `--machines` and the past-only reference were added. The table gives the mean absolute error over that of holding the last value, as a geometric mean over the sets. Lower is better.
 
 | Sets | Tower alone | With the gate | Change, 95% interval |
 |---|---|---|---|
