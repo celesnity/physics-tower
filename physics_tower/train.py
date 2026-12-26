@@ -10,8 +10,9 @@ Objectives (one pinball loss over nine quantiles):
 - whole observed series are dropped at random (``--drop-series``), so the model meets
   varying channel sets;
 - ``--reference-scale-share``: that share of windows is scaled by the mean and spread of
-  its whole episode (a long healthy reference) instead of the window, so a level shift is
-  not scaled away;
+  its episode up to the forecast (a long healthy reference) instead of the window, so a
+  level shift is not scaled away. ``--no-reference-until-forecast`` takes the whole
+  episode, the steps to be forecast included, which no model in use can know;
 - ``--channel-mask-share``: in that share of windows one state series is hidden over the
   whole window and predicted from the others (a virtual sensor), with reference scale;
 - ``--jepa-weight`` (latent prediction, LeJEPA recipe without an EMA copy): the same
@@ -20,7 +21,8 @@ Objectives (one pinball loss over nine quantiles):
   encoder state. Loss ``jepa_weight * (MSE + sigreg_weight * SIGReg(seen latents)
   + jepa_decode_weight * pinball(quantile head on the guess))``.
 
-Controls keep their future values (the what-if input).
+Controls keep their future values (the what-if input). With ``--machines N`` the windows
+of one step come from ``N`` sources, drawn one by one, instead of one.
 
     python -m physics_tower.train --source data/machine-a@1 \
         --source data/machine-b@1 --steps 20000 --out runs/first
@@ -30,6 +32,7 @@ import argparse
 import json
 import math
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -74,8 +77,19 @@ class Source:
             self.ref_loc = np.nanmean(both, 1).astype(np.float32)  # (E, V)
             self.ref_scale = np.nanstd(both, 1).astype(np.float32)
 
-    def window(self, rng: np.random.Generator, total: int) -> tuple[np.ndarray, int, int]:
-        """Return ``(V, total)`` values (states, then controls), state count, episode."""
+    def past_reference(self, episode: int, end: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return mean and spread ``(V,)`` of every series before step ``end``."""
+        parts = [x[episode, :end].astype(float) for x in (self.states, self.controls)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # a series without values
+            return tuple(
+                np.concatenate([f(x, 0) for x in parts]) for f in (np.nanmean, np.nanstd)
+            )
+
+    def window(
+        self, rng: np.random.Generator, total: int
+    ) -> tuple[np.ndarray, int, int, int]:
+        """Return ``(V, total)`` values (states first), state count, episode and start."""
         e = int(rng.integers(len(self.states)))
         length = min(self.states.shape[1] - 1, self.controls.shape[1])
         if length < total:
@@ -83,7 +97,7 @@ class Source:
         s = int(rng.integers(0, length - total + 1))
         st = self.states[e, s : s + total].T
         ct = self.controls[e, s : s + total].T
-        return np.concatenate([st, ct], 0), self.n_states, e
+        return np.concatenate([st, ct], 0), self.n_states, e, s
 
 
 def make_batch(  # noqa: PLR0913 (one batch of the sampler)
@@ -108,8 +122,9 @@ def make_batch(  # noqa: PLR0913 (one batch of the sampler)
     names = np.zeros((b, v, config.max_name_words), np.int64)
     loc = np.full((b, v), np.nan, np.float32)
     scale = np.full((b, v), np.nan, np.float32)
+    past_only = getattr(args, "reference_until_forecast", True)
     for i in range(b):
-        win, n_states, ep = src.window(rng, total)
+        win, n_states, ep, start = src.window(rng, total)
         use_ref = rng.random() < args.reference_scale_share
         order = np.arange(len(win))
         keep = [k for k in order if k >= n_states or rng.random() >= args.drop_series]
@@ -122,9 +137,12 @@ def make_batch(  # noqa: PLR0913 (one batch of the sampler)
             if len(states_kept) > 1 and rng.random() < args.channel_mask_share
             else -1
         )
+        ref_loc, ref_scale = src.ref_loc[ep], src.ref_scale[ep]
+        if past_only and (use_ref or masked >= 0):
+            ref_loc, ref_scale = src.past_reference(ep, start + args.context)
         for j, k in enumerate(keep):
             if use_ref or j == masked:
-                loc[i, j], scale[i, j] = src.ref_loc[ep, k], src.ref_scale[ep, k]
+                loc[i, j], scale[i, j] = ref_loc[k], ref_scale[k]
             values[i, j] = win[k]
             valid[i, j] = True
             names[i, j] = src.words[k]
@@ -141,6 +159,8 @@ def make_batch(  # noqa: PLR0913 (one batch of the sampler)
             if j == masked:  # virtual sensor: no value of this series is seen
                 seen[i, j] = False
             loss_where[i, j] = finite & ~seen[i, j]
+            if (use_ref or j == masked) and not np.isfinite(ref_loc[k]):
+                loss_where[i, j] = False  # no value before the forecast, so no scale
     values = np.nan_to_num(values)
     t = lambda x, dt: torch.as_tensor(x, dtype=dt, device=device)  # noqa: E731
     return {
@@ -158,6 +178,31 @@ def make_batch(  # noqa: PLR0913 (one batch of the sampler)
         "n_future": args.horizon // config.patch,
         "source": src.name,
     }
+
+
+def mixed_batch(  # noqa: PLR0913 (as make_batch)
+    sources: list[Source],
+    rng: np.random.Generator,
+    args: argparse.Namespace,
+    config: LpmConfig,
+    device: torch.device,
+    max_series: int,
+) -> dict:
+    """Return one batch whose rows come from ``args.machines`` sources, drawn one by one.
+
+    The places that a narrow machine leaves empty are not ``valid``: attention and loss
+    skip them.
+    """
+    n = args.machines
+    small = argparse.Namespace(**{**vars(args), "batch_size": args.batch_size // n})
+    parts = [
+        make_batch(sources, rng, small, config, device, max_series) for _ in range(n)
+    ]
+    out = {
+        k: torch.cat([p[k] for p in parts]) if torch.is_tensor(x) else x
+        for k, x in parts[0].items()
+    }
+    return out | {"source": "+".join(p["source"] for p in parts)}
 
 
 SIGREG_ROWS = 2048  # seen latents drawn for the SIGReg term
@@ -221,6 +266,18 @@ def step_loss(model: Lpm, batch: dict, args: argparse.Namespace | None = None
     }
 
 
+def guarded_step(model: torch.nn.Module, opt: torch.optim.Optimizer) -> bool:
+    """Cut the gradient to length 1 and take the step; return whether it was taken.
+
+    A gradient that is not finite is left out: one such step would ruin the weights.
+    """
+    length = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    if not torch.isfinite(length):
+        return False
+    opt.step()
+    return True
+
+
 def lr_at(step: int, args: argparse.Namespace) -> float:
     """Return the learning rate: linear warm-up, then cosine to 10 %."""
     if step < args.warmup:
@@ -265,11 +322,18 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=20000)
     ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--machines", type=int, default=1, help="sources in one step")
     ap.add_argument("--context", type=int, default=256)
     ap.add_argument("--horizon", type=int, default=96)
     ap.add_argument("--mask-share", type=float, default=0.15)
     ap.add_argument("--drop-series", type=float, default=0.2)
     ap.add_argument("--reference-scale-share", type=float, default=0.0)
+    ap.add_argument(
+        "--reference-until-forecast",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="the reference scale reads no step that is to be forecast",
+    )
     ap.add_argument("--channel-mask-share", type=float, default=0.0)
     ap.add_argument("--predictor-blocks", type=int, default=4)
     ap.add_argument("--jepa-weight", type=float, default=0.0)
@@ -291,6 +355,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     for name in ("context", "horizon"):
         if getattr(args, name) % args.patch:
             ap.error(f"--{name} must be a multiple of --patch")
+    if args.machines < 1 or args.batch_size % args.machines:
+        ap.error("--batch-size must be a multiple of --machines")
     return args
 
 
@@ -325,25 +391,25 @@ def main(argv: list[str] | None = None) -> dict:
             {"parameters": parameter_count(model), "sources": [s.name for s in train]}
         )
     )
-    history, start = [], time.time()
+    history, start, left_out = [], time.time(), 0
     for step in range(args.steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step, args)
-        batch = make_batch(train, rng, args, config, device, args.max_series)
+        batch = mixed_batch(train, rng, args, config, device, args.max_series)
         with torch.autocast(
             device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
         ):
             loss, _ = step_loss(model, batch, args)
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        left_out += not guarded_step(model, opt)
         if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
             ev = evaluate(model, val, args, config, device, args.max_series)
             row = {
                 "step": step + 1,
                 "train_loss": round(float(loss), 4),
                 "minutes": round((time.time() - start) / 60, 1),
+                "steps_left_out": left_out,  # so far: the gradient was not finite
                 "val": ev,
             }
             history.append(row)
