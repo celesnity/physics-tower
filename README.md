@@ -45,7 +45,7 @@ We measured both on short runs of 12,000 steps, each against the same run withou
 
 | Change | Seven daily public sets | Five final public sets | Ten machines never seen in training | Seeds |
 |---|---|---|---|---|
-| Four machines in a step | -9.6% | -5.8% | -2.2% | 1 |
+| Four machines in a step | -9.6% | -5.8% (-3.6% without MetroPT-3) | -2.2% | 1 |
 | Reference from the past only | -3.4% | +1.05% | about level | 2 |
 
 One or two seeds are little evidence, and the two changes were not tested together. The past-only reference is the default because it is correct, not because of its score.
