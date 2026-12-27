@@ -26,6 +26,9 @@ of one step come from ``N`` sources, drawn one by one, instead of one.
 
     python -m physics_tower.train --source data/machine-a@1 \
         --source data/machine-b@1 --steps 20000 --out runs/first
+
+Every ``--eval-every`` steps the run folder gets a checkpoint. A run that was stopped goes
+on from it when the same command is given with ``--resume``.
 """
 
 import argparse
@@ -38,8 +41,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from physics_tower import checkpoint
 from physics_tower.forecast import CONFIG_FILE, WEIGHTS_FILE
-from physics_tower.logs import read_episodes
+from physics_tower.logs import MANIFEST, file_sha256, read_episodes
 from physics_tower.model import (
     FORECAST,
     KNOWN,
@@ -50,6 +54,8 @@ from physics_tower.model import (
     pinball,
 )
 from physics_tower.sigreg import sigreg
+
+MAX_LEFT_OUT = 100  # steps in a row without a finite gradient, then the run stops
 
 
 class Source:
@@ -351,6 +357,11 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--patch", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on from the checkpoint in --out; all other options must stay the same",
+    )
     args = ap.parse_args(argv)
     for name in ("context", "horizon"):
         if getattr(args, name) % args.patch:
@@ -358,6 +369,26 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     if args.machines < 1 or args.batch_size % args.machines:
         ap.error("--batch-size must be a multiple of --machines")
     return args
+
+
+def describe(args: argparse.Namespace, folders: list[Path], device: torch.device) -> dict:
+    """Return what must stay the same when a run goes on: options, data and device."""
+    options = {k: str(v) for k, v in vars(args).items() if k not in ("out", "resume")}
+    # a manifest holds the checksums of its data
+    data = {f"manifest of {d}": file_sha256(d / MANIFEST) for d in folders}
+    return options | {"device": device.type} | data
+
+
+def refuse_to_overwrite(path: Path) -> None:
+    """Raise if ``path`` is the checkpoint of a run that has steps or files to go."""
+    if not path.is_file():
+        return
+    state = checkpoint.read(path)
+    steps_to_go = state["progress"]["step"] < int(state["run"]["steps"])
+    if steps_to_go or not path.with_name(CONFIG_FILE).is_file():  # the last file written
+        raise FileExistsError(
+            f"{path} is of an unfinished run: add --resume to go on, or delete it"
+        )
 
 
 def main(argv: list[str] | None = None) -> dict:
@@ -391,8 +422,16 @@ def main(argv: list[str] | None = None) -> dict:
             {"parameters": parameter_count(model), "sources": [s.name for s in train]}
         )
     )
-    history, start, left_out = [], time.time(), 0
-    for step in range(args.steps):
+    path = args.out / checkpoint.CHECKPOINT_FILE
+    run = describe(args, [d for d, _ in pairs], device)
+    done = {"step": 0, "seconds": 0.0, "left_out": 0, "in_a_row": 0, "history": []}
+    if args.resume:
+        done = checkpoint.resume(path, run, model, opt, rng)
+        print(json.dumps({"resumed_after_step": done["step"]}), flush=True)
+    else:
+        refuse_to_overwrite(path)
+    start = time.time() - done["seconds"]
+    for step in range(done["step"], args.steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step, args)
         batch = mixed_batch(train, rng, args, config, device, args.max_series)
@@ -402,24 +441,33 @@ def main(argv: list[str] | None = None) -> dict:
             loss, _ = step_loss(model, batch, args)
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        left_out += not guarded_step(model, opt)
+        taken = guarded_step(model, opt)
+        done["left_out"] += not taken
+        done["in_a_row"] = 0 if taken else done["in_a_row"] + 1
+        if done["in_a_row"] >= MAX_LEFT_OUT:
+            raise RuntimeError(
+                f"stopped at step {step + 1}: the gradient was not finite for "
+                f"{MAX_LEFT_OUT} steps in a row"
+            )
         if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
             ev = evaluate(model, val, args, config, device, args.max_series)
+            done["step"], done["seconds"] = step + 1, time.time() - start
             row = {
                 "step": step + 1,
                 "train_loss": round(float(loss), 4),
-                "minutes": round((time.time() - start) / 60, 1),
-                "steps_left_out": left_out,  # so far: the gradient was not finite
+                "minutes": round(done["seconds"] / 60, 1),
+                "steps_left_out": done["left_out"],  # so far: gradient was not finite
                 "val": ev,
             }
-            history.append(row)
+            done["history"].append(row)
             print("eval", json.dumps(row), flush=True)
+            checkpoint.save(path, run, done, model, opt, rng)
     torch.save(model.state_dict(), args.out / WEIGHTS_FILE)
     meta = {
         "config": config.to_dict(),
         "args": {k: str(v) for k, v in vars(args).items()},
         "parameters": parameter_count(model),
-        "history": history,
+        "history": done["history"],
         "complete": True,
     }
     (args.out / CONFIG_FILE).write_text(json.dumps(meta, indent=1))
