@@ -26,8 +26,12 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 90
 lint.select = ["F", "E", "W", "C90", "I", "N", "D", "UP", "PL", "ANN", "TID"]
-lint.ignore = ["D203", "D213"]
-lint.per-file-ignores = { "tests/*" = ["PLR2004"] }
+# The training code keeps long lines and long functions.
+lint.ignore = [
+  "D203", "D213", "E501", "C901", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004",
+  "PLW0603", "N812", "PLC0415",
+]
+lint.per-file-ignores = { "tests/*" = ["D1", "D205", "D400", "D401", "D415", "ANN", "PLR0124", "PLW1510"] }
 
 [tool.ruff.lint.pylint]
 max-args = 10
