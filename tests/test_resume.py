@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from examples.make_tiny_logs import main as make_tiny
+from physics_tower import checkpoint
 from physics_tower import train as T
 
 SMALL = ["--device", "cpu", "--steps", "7", "--warmup", "2", "--batch-size", "2", "--width", "32",
@@ -40,15 +41,16 @@ def test_a_run_goes_on_as_if_it_had_not_stopped(
         cut_off(m, after)
         with pytest.raises(KeyboardInterrupt):
             T.main([*run, "--out", str(tmp_path / "b")])
-    assert (tmp_path / "b" / T.STATE_FILE).exists() == (after >= 2)
+    saved = (tmp_path / "b" / checkpoint.CHECKPOINT_FILE).exists()
+    assert saved == (after >= 2)
     assert not (tmp_path / "b" / T.WEIGHTS_FILE).exists()
-    again = T.main([*run, "--out", str(tmp_path / "b")])
+    again = T.main([*run, "--out", str(tmp_path / "b"), *(["--resume"] if saved else [])])
     a, b = (torch.load(tmp_path / k / T.WEIGHTS_FILE, weights_only=True) for k in "ab")
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
     strip = lambda h: [{k: v for k, v in r.items() if k != "minutes"} for r in h]  # noqa: E731
     assert strip(whole["history"]) == strip(again["history"])
     assert again["resumed_at"] == ([4] if after >= 2 else [])
-    assert not (tmp_path / "b" / T.STATE_FILE).exists()
+    assert (tmp_path / "b" / checkpoint.CHECKPOINT_FILE).exists()  # it stays
 
 
 def test_a_saved_state_of_other_settings_is_refused(
@@ -61,5 +63,5 @@ def test_a_saved_state_of_other_settings_is_refused(
         cut_off(m, 5)
         with pytest.raises(KeyboardInterrupt):
             T.main(run)
-    with pytest.raises(ValueError, match="other settings"):
-        T.main([*run, "--lr", "0.1"])
+    with pytest.raises(ValueError, match=r"lr: 0\.0005, now 0\.1"):
+        T.main([*run, "--resume", "--lr", "0.1"])

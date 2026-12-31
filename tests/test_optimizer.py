@@ -209,7 +209,7 @@ def test_a_run_cut_off_and_taken_up_again_ends_as_in_one_go(tmp_path: Path, monk
     monkeypatch.setattr(T, "way_back", cut)
     with pytest.raises(KeyboardInterrupt):
         T.main([*line, "--out", str(tmp_path / "two")])
-    assert T.main([*line, "--out", str(tmp_path / "two")])["resumed_at"] == [4]
+    assert T.main([*line, "--out", str(tmp_path / "two"), "--resume"])["resumed_at"] == [4]
     a, b = weights(tmp_path / "one"), weights(tmp_path / "two")
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
     start = Lpm(LpmConfig(**json.loads((tmp_path / "one" / T.CONFIG_FILE).read_text())["config"])).state_dict()

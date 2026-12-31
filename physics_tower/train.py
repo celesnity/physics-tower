@@ -62,6 +62,9 @@ error of K sources on recordings that are learnt and on others, every ``--watch-
 
     python -m physics_tower.train --source data/machine-a@1 \
         --source data/machine-b@1 --steps 20000 --out runs/first
+
+Every ``--eval-every`` steps the run folder gets a checkpoint. A run that was stopped goes
+on from it when the same command is given with ``--resume``.
 """
 
 import argparse
@@ -80,7 +83,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from physics_tower import long
+from physics_tower import checkpoint, long
 from physics_tower.augment import (
     ON_OFF,
     SHORTEST,
@@ -95,7 +98,7 @@ from physics_tower.block import PhysicalBlock
 from physics_tower.feed import Feed
 from physics_tower.fitted import fit_forecast
 from physics_tower.forecast import CONFIG_FILE, WEIGHTS_FILE
-from physics_tower.logs import read_episodes, read_manifest
+from physics_tower.logs import MANIFEST, file_sha256, read_episodes, read_manifest
 from physics_tower.model import (
     FINE,
     FORECAST,
@@ -114,7 +117,7 @@ from physics_tower.refs import Kin, shared_rows
 from physics_tower.sigreg import sigreg
 
 SAFE = Path(__file__).resolve().parents[1] / "safe.json"
-STATE_FILE = "state.pt"  # of an unfinished run, see save_state
+MAX_LEFT_OUT = 100  # steps in a row without a finite gradient, then the run stops
 LEFT_OUT = 0.2  # of the windows with hidden commands: the commands are left out
 SHORT_PAST = (32, 128)  # steps of past left to a window of --refs-short
 PIECE_SEEN = 0.25  # least share of values in a piece: some recordings end early
@@ -1225,7 +1228,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                     help="NAME@SHARE, folder name of a --source and the share of its windows that "
                     "are read as another recorder would have kept them")  # fmt: skip
     ap.add_argument("--save-every", type=int, default=0,
-                    help="keep the state of the run every so many steps; the same command goes on from it")  # fmt: skip
+                    help="also write the checkpoint every so many steps, between evaluations; --resume goes on from it")  # fmt: skip
     ap.add_argument("--many-on-disk", action="store_true",
                     help="the folders of --many stay on disk, for more of them than fit into memory")  # fmt: skip
     ap.add_argument("--many", action="append", default=[],
@@ -1300,9 +1303,9 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                     help="most tokens computed at once, a step is cut into pieces; 0: pieces of --batch-size windows")  # fmt: skip
     ap.add_argument("--ema", type=float, default=0.0, help="keep of an average of the weights, 0.999; 0: none")
     ap.add_argument("--keep-epochs", type=float, default=0.0,
-                    help="with --epochs: keep weights, average and state every so many epochs, each in a folder of its own; 0: none")  # fmt: skip
+                    help="with --epochs: keep weights, average and checkpoint every so many epochs, each in a folder of its own; 0: none")  # fmt: skip
     ap.add_argument("--branch-from", type=Path, default=None,
-                    help="state of another run with --epochs: a run of --branch-steps begins with its weights, average, optimiser and draws, and a rate of its own")  # fmt: skip
+                    help="checkpoint of another run with --epochs, or its folder: a run of --branch-steps begins with its weights, average, optimiser and draws, and a rate of its own")  # fmt: skip
     ap.add_argument("--branch-steps", type=int, default=0, help="steps of a branch")
     ap.add_argument("--far-limit", type=float, default=0.0,
                     help="values further than so many spreads from their past have no loss, 0: all have one")  # fmt: skip
@@ -1359,6 +1362,11 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                     "on, in windows with nothing hidden")  # fmt: skip
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on from the checkpoint in --out; all other options must stay the same",
+    )
     args = ap.parse_args(argv)
     if args.least_history > args.context:
         ap.error("--least-history is at most --context")
@@ -1418,7 +1426,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-WHERE = ("out", "device", "workers", "pack", "room", "log_every", "watch", "watch_every", "keep_epochs")  # where and how fast a run runs, not what it learns
+WHERE = ("out", "resume", "device", "workers", "pack", "room", "log_every", "watch", "watch_every", "keep_epochs")  # where and how fast a run runs, not what it learns
 
 
 def settings(args: argparse.Namespace) -> dict:
@@ -1442,11 +1450,30 @@ def same_run(a: dict, b: dict) -> bool:
     return a == b
 
 
-def save_state(path: Path, state: dict) -> None:
-    """Write the state of an unfinished run beside the old one, then put it in its place."""
-    new = path.with_suffix(".new")
-    torch.save(state, new)
-    new.replace(path)
+def describe(args: argparse.Namespace, folders: list[Path], device: torch.device) -> dict:
+    """Return what must stay the same when a run goes on: settings, data and device."""
+    # a manifest holds the checksums of its data
+    data = {f"manifest of {d}": file_sha256(d / MANIFEST) for d in folders}
+    return settings(args) | {"device": device.type} | data
+
+
+def refuse_to_overwrite(path: Path) -> None:
+    """Raise if ``path`` is the checkpoint of a run that has steps or files to go."""
+    if not path.is_file():
+        return
+    state = checkpoint.read(path)
+    steps_to_go = state["progress"]["step"] < int(state["run"]["steps"])
+    if steps_to_go or not path.with_name(CONFIG_FILE).is_file():  # the last file written
+        raise FileExistsError(
+            f"{path} is of an unfinished run: add --resume to go on, or delete it"
+        )
+
+
+def drawn(state: dict) -> np.random.Generator:
+    """Return a generator at ``state``: batches are drawn ahead, so the one of the trainer is further on."""
+    rng = np.random.default_rng()
+    rng.bit_generator.state = state
+    return rng
 
 
 def piece_loss(model: Lpm, batch: dict, args: argparse.Namespace, room: float, calm: list | None = None) -> torch.Tensor:
@@ -1465,8 +1492,8 @@ def note(out: Path, line: dict) -> None:
         f.write(json.dumps(line) + "\n")
 
 
-def keep(folder: Path, model: Lpm, average: long.Average | None, config: LpmConfig, args: argparse.Namespace, state: dict) -> None:  # noqa: PLR0913
-    """Write a tower that ``load_lpm`` reads, its average and the state to go on from; nothing that is there is replaced."""
+def keep(folder: Path, model: Lpm, average: long.Average | None, config: LpmConfig, args: argparse.Namespace, step: int, save: Callable[[Path], None]) -> None:  # noqa: PLR0913
+    """Write a tower that ``load_lpm`` reads, its average and the checkpoint to go on from; nothing that is there is replaced."""
     if (folder / CONFIG_FILE).exists():
         return
     folder.mkdir(parents=True, exist_ok=True)
@@ -1474,8 +1501,8 @@ def keep(folder: Path, model: Lpm, average: long.Average | None, config: LpmConf
     if average:
         with average.worn_by(model):
             torch.save(model.state_dict(), folder / "weights-average.pt")
-    save_state(folder / STATE_FILE, state)
-    meta = {"config": config.to_dict(), "args": {k: str(v) for k, v in vars(args).items()}, "step": state["step"], "complete": False}
+    save(folder / checkpoint.CHECKPOINT_FILE)
+    meta = {"config": config.to_dict(), "args": {k: str(v) for k, v in vars(args).items()}, "step": step, "complete": False}
     (folder / CONFIG_FILE).write_text(json.dumps(meta, indent=1))  # last: a folder with it is whole
 
 
@@ -1585,39 +1612,35 @@ def main(argv: list[str] | None = None) -> dict:
     )
     average = long.Average(model, args.ema) if args.ema else None
     watched = watch_list(pairs, args, config)
-    history, resumed, first, spent = [], [], 0, 0.0
-    lengths: list[float] = []  # of the gradient, before it is cut to 1; NaN: left out
-    kept, done = args.out / STATE_FILE, 0
+    path = args.out / checkpoint.CHECKPOINT_FILE
+    run = describe(args, [d for d, _ in pairs], device)
+    progress = {"step": 0, "seconds": 0.0, "left_out": 0, "in_a_row": 0, "history": [], "lengths": [], "resumed": []}
+    done = 0
     if args.branch_from:
-        was = torch.load(args.branch_from, map_location="cpu", weights_only=False)
-        done = was["step"]  # steps of the other run, for the count of epochs
-        if not kept.exists():
+        branch = args.branch_from / checkpoint.CHECKPOINT_FILE if args.branch_from.is_dir() else args.branch_from
+        was = checkpoint.read(branch)
+        done = was["progress"]["step"]  # steps of the other run, for the count of epochs
+        if not args.resume:
             model.load_state_dict(was["model"])
-            if "opt" in was:  # a finished run keeps no optimiser: then it begins anew, with --warmup
-                opt.load_state_dict(was["opt"])
+            if "optimizer" in was:  # a finished run keeps no optimiser: then it begins anew, with --warmup
+                opt.load_state_dict(was["optimizer"])
                 own_tops(opt, args)
-            if "rng" in was:  # without one the draws follow --seed
-                rng.bit_generator.state = was["rng"]
+            if "numpy" in was:  # without one the draws follow --seed
+                rng.bit_generator.state = was["numpy"]
             if average:
-                average.load(was["average"])
+                average.load(was["progress"]["average"])
             print("branch from step", done, flush=True)
         del was
-    if kept.exists():
-        was = torch.load(kept, map_location="cpu", weights_only=False)
-        if not same_run(was["settings"], settings(args)):
-            raise ValueError(f"{kept} belongs to a run with other settings")
-        model.load_state_dict(was["model"])
-        opt.load_state_dict(was["opt"])
+    if args.resume:
+        progress = checkpoint.resume(path, run, model, opt, rng)
         if average:
-            average.load(was["average"])
-        rng.bit_generator.state = was["rng"]
-        torch.set_rng_state(was["torch_rng"])
-        if device.type == "cuda" and was["cuda_rng"] is not None:
-            torch.cuda.set_rng_state(was["cuda_rng"], device)
-        history, first, spent = was["history"], was["step"], was["seconds"]
-        lengths = list(was.get("lengths", []))
-        resumed = [*was["resumed"], first]
-        print("going on after step", first, flush=True)
+            average.load(progress["average"])
+        progress["resumed"] = [*progress["resumed"], progress["step"]]
+        print(json.dumps({"resumed_after_step": progress["step"]}), flush=True)
+    else:
+        refuse_to_overwrite(path)
+    history, resumed, first = progress["history"], progress["resumed"], progress["step"]
+    lengths: list[float] = list(progress["lengths"])  # of the gradient, before it is cut to 1; NaN: left out
 
     def draw() -> dict:
         batch = mixed_batch(train, rng, args, config, torch.device("cpu") if packs else device, args.max_series)
@@ -1652,19 +1675,13 @@ def main(argv: list[str] | None = None) -> dict:
     else:
         batches = ahead(draw) if args.fitted else iter(draw, None)
     room = args.room if device.type == "cuda" else math.inf
-    start = time.time() - spent
+    start = time.time() - progress["seconds"]
     losses, sizes, calm, cells, last = [], [], [], 0, time.time()
 
-    def whole(step: int, drawn: dict) -> dict:
-        """Return all that a run needs to go on after ``step``."""
-        return {
-            "settings": settings(args), "step": step, "rng": drawn,
-            "model": model.state_dict(), "opt": opt.state_dict(), "history": history,
-            "torch_rng": torch.get_rng_state(), "resumed": resumed, "lengths": lengths,
-            "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
-            **({"average": average.saved()} if average else {}),
-            "seconds": time.time() - start,
-        }  # fmt: skip
+    def save(where: Path, step: int, state: dict) -> None:
+        """Write all that a run needs to go on after ``step``; ``state``: of the draws after its batch."""
+        progress.update(step=step, seconds=time.time() - start, lengths=list(lengths), **({"average": average.saved()} if average else {}))
+        checkpoint.save(where, run, progress, model, opt, drawn(state))
 
     marks = {s - done: e for s, e in long.marks(args.epochs, args.keep_epochs, planned if args.epochs else args.steps).items() if s > done}
     for step in range(first, args.steps):
@@ -1689,6 +1706,11 @@ def main(argv: list[str] | None = None) -> dict:
             print(f"step {step + 1}: out of memory, taken again with nothing kept; from now on {room} GB", flush=True)
             loss = back(0.0)
         lengths.append(guarded_step(model, opt))
+        taken = math.isfinite(lengths[-1])
+        progress["left_out"] += not taken
+        progress["in_a_row"] = 0 if taken else progress["in_a_row"] + 1
+        if progress["in_a_row"] >= MAX_LEFT_OUT:
+            raise RuntimeError(f"stopped at step {step + 1}: the gradient was not finite for {MAX_LEFT_OUT} steps in a row")
         if average:
             average.follow(model)
         if args.log_every:
@@ -1707,12 +1729,14 @@ def main(argv: list[str] | None = None) -> dict:
         if watched and ((step + 1) % args.watch_every == 0 or step + 1 == args.steps):
             note(args.out, {"step": step + 1, "watch": look(model, average, watched, args, config, device)})
             last = time.time()
-        if (step + 1) % args.eval_every == 0 or step + 1 == args.steps:
+        evaluated = (step + 1) % args.eval_every == 0 or step + 1 == args.steps
+        if evaluated:
             ev = evaluate(model, val, args, config, device, args.max_series)
             row = {
                 "step": step + 1,
                 "train_loss": round(float(loss), 4),
                 "minutes": round((time.time() - start) / 60, 1),
+                "steps_left_out": progress["left_out"],  # so far: the gradient was not finite
                 "gradient": gradient_facts(lengths),
                 "val": ev,
             }
@@ -1722,9 +1746,9 @@ def main(argv: list[str] | None = None) -> dict:
         if args.keep_every and (step + 1) % args.keep_every == 0 and step + 1 < args.steps:
             torch.save(model.state_dict(), args.out / f"weights-{step + 1}.pt")
         if step + 1 in marks:
-            keep(args.out / f"epoch-{marks[step + 1]:g}", model, average, config, args, whole(step + 1, batch["rng"]))
-        if args.save_every and (step + 1) % args.save_every == 0 and step + 1 < args.steps:
-            save_state(kept, whole(step + 1, batch["rng"]))
+            keep(args.out / f"epoch-{marks[step + 1]:g}", model, average, config, args, step + 1, lambda where: save(where, step + 1, batch["rng"]))  # noqa: B023
+        if evaluated or (args.save_every and (step + 1) % args.save_every == 0):
+            save(path, step + 1, batch["rng"])
     if args.workers:
         print(f"waited {batches.waited:.0f} s for batches", flush=True)
         batches.close()
@@ -1742,7 +1766,6 @@ def main(argv: list[str] | None = None) -> dict:
         "complete": True,
     }
     (args.out / CONFIG_FILE).write_text(json.dumps(meta, indent=1))
-    kept.unlink(missing_ok=True)
     return meta
 
 

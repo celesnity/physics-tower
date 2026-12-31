@@ -50,7 +50,16 @@ We measured both on short runs of 12,000 steps, each against the same run withou
 
 One or two seeds are little evidence, and the two changes were not tested together. The past-only reference is the default because it is correct, not because of its score.
 
-A step whose gradient is not finite is left out. Each evaluation line of the training log gives, under `gradient`, the spread of the gradient lengths since the last evaluation and the number of steps left out (`left_out`).
+A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`. After 100 such steps in a row the run stops with an error and writes no `weights.pt`. Each evaluation line also gives, under `gradient`, the spread of the gradient lengths since the last evaluation and the number of steps left out in that time (`left_out`).
+
+### Go on after a stop
+
+At every evaluation (`--eval-every`, 2,000 steps by default) the trainer writes `checkpoint.pt` to the run folder, in place of the one before. If the run is stopped, give the same command again with `--resume`. Steps after the last checkpoint are done again.
+
+- A resumed run ends with exactly the weights of a run that never stopped. We checked this on the CPU and on one GPU (Tesla T4, default size, 300 steps). Other GPUs may differ slightly.
+- All options must stay the same but `--out` and those that only change how fast it runs (`--workers`, `--pack`, `--room`, `--log-every`, `--watch`, `--watch-every`, `--keep-epochs`), and so must the data and the kind of device. Otherwise the trainer says what differs and stops.
+- Without `--resume`, the trainer does not start in a folder that holds an unfinished run.
+- The checkpoint also holds the state of the optimizer, so it is about three times as large as `weights.pt`. It stays after the run and can then be deleted.
 
 ## Long training
 
@@ -59,10 +68,10 @@ A long run counts passes over the data instead of steps. Its windows draw their 
 - `--epochs E` shows every row of the data about `E` times and sets `--steps` and the weights of the sources from it. `--most-passes` (default 50) caps a small source with a high weight, and `--least-passes` (default 1) lifts a source that would hardly be seen.
 - `--accumulate A` makes one step of `A` times `--batch-size` windows. `--token-budget N` cuts such a step into pieces of at most `N` tokens. The gradient is still that of the whole step.
 - `--ema 0.999` keeps an average of the weights and saves it beside them as `weights-average.pt`.
-- `--keep-epochs 5` keeps the weights, the average and the state of the run every five epochs, each in a folder of its own (`epoch-5`, `epoch-10`, ...).
+- `--keep-epochs 5` keeps the weights, the average and a checkpoint every five epochs, each in a folder of its own (`epoch-5`, `epoch-10`, ...).
 - `--far-limit K` leaves out of the loss the values further than `K` spreads from their past, so a few broken values do not steer the run. With `--log-every` the log gives the share left out (`far_share`).
-- `--save-every S` saves the state of the run every `S` steps. The same command started again goes on from it.
-- `--branch-from DIR --branch-steps S` starts a short run from the saved state of another run with `--epochs`: its weights, average, optimiser and draws, with a learning rate of its own.
+- `--save-every S` also writes `checkpoint.pt` every `S` steps, between evaluations. It holds the average and the draws too, so `--resume` goes on as above.
+- `--branch-from DIR --branch-steps S` starts a short run from the checkpoint in `DIR` (a run or an `epoch-*` folder) of another run with `--epochs`: its weights, average, optimiser and draws, with a learning rate of its own.
 - `--log-every S` writes a line to `log.jsonl` every `S` steps. `--watch K` scores `K` sources on recordings that are learnt and on others every `--watch-every` steps, to see whether the model learns its data by heart.
 - `--workers 3` (the default) draws the batches in three processes, with the same windows as one process would draw.
 
@@ -106,6 +115,26 @@ To ask a what-if question, change the `future` of a command and forecast again.
 ## Use your own logs
 
 A source is a folder with `train.npz`, `val.npz` and `manifest.json`. [`logs.py`](physics_tower/logs.py) describes the fields and checks them. [`make_tiny_logs.py`](examples/make_tiny_logs.py) writes a complete example. Episodes need at least 352 steps at the default sizes, and gaps are NaN. The trainer reads the first 16 signals, sensors before commands, and drops the rest without a message. Raise `--max-series` for a larger machine. Train on healthy operation only if you plan to detect faults from the forecast error.
+
+### A real machine: MetroPT2
+
+[MetroPT2](https://zenodo.org/records/7766691) is a public recording of a train compressor, three months at about one row per second (CC BY 4.0). Download `MetroPT2.csv` (1.2 GB) and convert it:
+
+```bash
+mkdir -p data/metropt2
+curl -L -o data/metropt2/MetroPT2.csv \
+  "https://zenodo.org/api/records/7766691/files/MetroPT2.csv/content"
+python examples/convert_metropt2.py data/metropt2/MetroPT2.csv data/metropt2
+```
+
+This writes 753 episodes for training and 147 for validation, each of two hours in steps of 10 seconds, with four sensors and one command. Then train with `--source data/metropt2@1`.
+
+- Both reported failures are left out, with two hours before and after.
+- `Oil_level`, `Caudal_impulses`, `Flowmeter` and `Pressure_switch` are left out, because they change almost only in exactly those hours and so give away the failures.
+- `TP2` is left out. It is near 0 except while the compressor runs, so windows that hide those minutes have almost no spread and dominate the loss.
+- The controller switches the compressor on near 8.07 bar and off near 10.13 bar. The planned command therefore tells the model part of the future pressure.
+
+[`convert_metropt2.py`](examples/convert_metropt2.py) lists the other columns that it leaves out, and why.
 
 ## The gate
 

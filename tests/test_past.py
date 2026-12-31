@@ -364,7 +364,7 @@ def test_a_short_run_trains_goes_on_and_loads(tmp_path: Path) -> None:
             T.main([*line, "--out", str(tmp_path / "two")])
     finally:
         T.way_back = real
-    assert T.main([*line, "--out", str(tmp_path / "two"), "--workers", "1"])["resumed_at"] == [3]
+    assert T.main([*line, "--out", str(tmp_path / "two"), "--workers", "1", "--resume"])["resumed_at"] == [3]
     a, b = (load_lpm(tmp_path / n) for n in ("one", "two"))
     assert a.config.coarse == 64 and a.coarse_in[0].weight.abs().sum() > 0 and a.recent_in.weight.abs().sum() > 0
     assert all(torch.equal(x, y) for x, y in zip(a.state_dict().values(), b.state_dict().values(), strict=True))

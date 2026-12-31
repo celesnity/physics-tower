@@ -246,17 +246,17 @@ def test_a_long_run_trains_stops_and_goes_on(tmp_path: Path, monkeypatch: pytest
     assert len(looks) == 2 and set(looks[-1]) == {"learnt", "other", "average_learnt", "average_other"}
     whole, average = (torch.load(tmp_path / "one" / f, weights_only=True) for f in ("weights.pt", "weights-average.pt"))
     assert set(whole) == set(average) and any(not torch.equal(x, average[k]) for k, x in whole.items())
-    save = T.save_state
+    save = T.checkpoint.write
 
     def cut(*a: object) -> None:
         save(*a)
-        if a[1]["step"] == 3:
+        if a[1]["progress"]["step"] == 3:
             raise KeyboardInterrupt
 
     with monkeypatch.context() as c, pytest.raises(KeyboardInterrupt):
-        c.setattr(T, "save_state", cut)
+        c.setattr(T.checkpoint, "write", cut)
         T.main([*line, "--out", str(tmp_path / "two")])
-    T.main([*line, "--out", str(tmp_path / "two")])
+    T.main([*line, "--out", str(tmp_path / "two"), "--resume"])
     assert json.loads((tmp_path / "two/lpm.json").read_text())["resumed_at"] == [3]
     for f in ("weights.pt", "weights-average.pt"):
         a, b = (torch.load(tmp_path / k / f, weights_only=True) for k in ("one", "two"))
@@ -266,12 +266,12 @@ def test_a_long_run_trains_stops_and_goes_on(tmp_path: Path, monkeypatch: pytest
     assert json.loads((kept / "lpm.json").read_text())["step"] == 2 and not list((tmp_path / "one").glob("epoch-2*"))
     load_lpm(kept)
     (tmp_path / "three").mkdir()
-    shutil.copy(kept / "state.pt", tmp_path / "three/state.pt")  # it can go on from there
-    T.main([*line, "--out", str(tmp_path / "three")])
+    shutil.copy(kept / "checkpoint.pt", tmp_path / "three/checkpoint.pt")  # it can go on from there
+    T.main([*line, "--out", str(tmp_path / "three"), "--resume"])
     a, b = (torch.load(tmp_path / k / "weights.pt", weights_only=True) for k in ("one", "three"))
     assert all(torch.equal(x, b[k]) for k, x in a.items())
 
-    state = tmp_path / "one/epoch-1/state.pt"  # a branch begins there, with a rate and an end of its own
+    state = tmp_path / "one/epoch-1/checkpoint.pt"  # a branch begins there, with a rate and an end of its own
     more = ["--branch-from", str(state), "--branch-steps", "3", "--lr", "0.0001", "--far-limit", "20", "--optimizer", "muon", "--muon-lr", "0.0001"]
     T.main([*[x for x in line if x not in ("--keep-epochs",)][: line.index("--keep-epochs")], *line[line.index("--keep-epochs") + 2 :], *more, "--warmup", "0", "--log-every", "1", "--out", str(tmp_path / "branch")])
     log = [json.loads(x) for x in (tmp_path / "branch/log.jsonl").read_text().splitlines()]
@@ -281,8 +281,8 @@ def test_a_long_run_trains_stops_and_goes_on(tmp_path: Path, monkeypatch: pytest
     after = torch.load(tmp_path / "branch/weights.pt", weights_only=True)
     assert 0 < max(float((after[k] - x).abs().max()) for k, x in before.items()) < 0.01
 
-    done = torch.load(tmp_path / "one/epoch-1/state.pt", map_location="cpu", weights_only=False)  # a finished run: weights and average, no optimiser, no draws
-    torch.save({"step": done["step"], "model": done["model"], "average": done["average"]}, tmp_path / "finished.pt")
+    done = torch.load(state, map_location="cpu", weights_only=False)  # a finished run: weights and average, no optimiser, no draws
+    torch.save({"progress": {"step": done["progress"]["step"], "average": done["progress"]["average"]}, "model": done["model"]}, tmp_path / "finished.pt")
     more = ["--branch-from", str(tmp_path / "finished.pt"), "--branch-steps", "2", "--keep-epochs", "1.5", "--warmup", "1", "--log-every", "1", "--out", str(tmp_path / "on")]
     T.main([*[x for x in line if x not in ("--keep-epochs",)][: line.index("--keep-epochs")], *line[line.index("--keep-epochs") + 2 :], *more])
     steps = [x for x in map(json.loads, (tmp_path / "on/log.jsonl").read_text().splitlines()) if "loss" in x]
