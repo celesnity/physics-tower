@@ -5,10 +5,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 
 from examples.make_tiny_logs import main as make_tiny
-from physics_tower.forecast import LpmForecaster
+from physics_tower.forecast import LpmForecaster, load_lpm
 from physics_tower.logs import read_episodes
+from physics_tower.train import Source, hold_loss, make_batch, parse
 from physics_tower.train import main as train
 
 SMALL = ["--device", "cpu", "--steps", "2", "--warmup", "1", "--batch-size", "2",
@@ -49,3 +51,49 @@ def test_a_changed_file_or_a_wrong_column_count_is_refused(tmp_path: Path) -> No
         handle.write(b"x")
     with pytest.raises(ValueError, match="SHA-256"):
         read_episodes(tmp_path, "val")
+
+
+def test_training_can_start_from_a_finished_run(tmp_path: Path) -> None:
+    """The first step starts at the saved weights; another size is refused."""
+    make_tiny(tmp_path / "tiny")
+    base = ["--source", f"{tmp_path / 'tiny'}@1", *SMALL]
+    train([*base, "--out", str(tmp_path / "a")])
+    again = [*base, "--start-from", str(tmp_path / "a"), "--seed", "7"]
+    train([*again, "--out", str(tmp_path / "b"), "--lr", "0"])
+    old, new = (torch.load(tmp_path / d / "weights.pt", weights_only=True) for d in "ab")
+    assert all(torch.equal(old[k], new[k]) for k in old)
+    with pytest.raises(RuntimeError, match="do not fit"):
+        train([*again, "--out", str(tmp_path / "c"), "--blocks", "4"])
+    with pytest.raises(SystemExit):  # the start fills the name table
+        parse([*again, "--out", str(tmp_path / "d"), "--zero-names"])
+
+
+def test_training_can_hold_the_answers_of_the_run_it_starts_from(tmp_path: Path) -> None:
+    """The hold works on known sources only and keeps the new tower near the old one."""
+    make_tiny(tmp_path / "tiny")
+    base = ["--source", f"{tmp_path / 'tiny'}@1", *SMALL]
+    train([*base, "--out", str(tmp_path / "a")])
+    again = [*base, "--start-from", str(tmp_path / "a"), "--seed", "7", "--steps", "30"]
+    train([*again, "--out", str(tmp_path / "free")])
+    train([*again, "--out", str(tmp_path / "held"), "--hold-weight", "100"])
+    (tmp_path / "tiny").rename(tmp_path / "other")  # a source the old run never saw
+    again[1] = f"{tmp_path / 'other'}@1"
+    train([*again, "--out", str(tmp_path / "new"), "--hold-weight", "100"])
+    args = parse([*again, "--out", "x", "--command-hide-share", "1"])
+    tower = {k: load_lpm(tmp_path / k).eval() for k in ("a", "free", "held", "new")}
+    source = Source(tmp_path / "other", "val", 1.0, tower["a"].config)
+    draw = lambda a: make_batch(  # noqa: E731
+        [source], np.random.default_rng(3), a, tower["a"].config, torch.device("cpu"), 16
+    )
+    assert not draw(args)["plain"].any()  # every window hides a command
+    args.command_hide_share = 0.0
+    batch = draw(args)
+    assert batch["plain"].all()
+    with torch.no_grad():
+        q = {k: m(batch)["zq"] for k, m in tower.items()}
+        assert float(hold_loss(q["a"], q["a"], batch)) == 0.0
+        far = {k: float(hold_loss(q[k], q["a"], batch)) for k in ("free", "held", "new")}
+    assert far["held"] < 0.5 * far["free"]
+    assert far["new"] == far["free"]  # not held on a source without old answers
+    with pytest.raises(SystemExit):
+        parse([*base, "--out", "x", "--hold-weight", "1"])

@@ -2,7 +2,7 @@
 
 For every sensor there are five answers: the middle forecast of the tower, a linear model
 fitted on the past of this window (``fitted.py``), the last cycle written on
-(``copying.py``), the last value, and the mean of the past. Each is also tried on the last
+(``gate_copying.py``), the last value, and the mean of the past. Each is also tried on the last
 96 steps of the past, where the truth is known. A small network reads these trials and a
 few facts about the window, and gives five weights that sum to one for every sixth of the
 future. The forecast is the weighted answer; all quantiles of the tower move with it.
@@ -21,9 +21,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from physics_tower.copying import last_cycle
 from physics_tower.fitted import fit_forecast
 from physics_tower.forecast import collate, load_lpm, window_arrays
+from physics_tower.gate_copying import last_cycle
 from physics_tower.model import FORECAST, KNOWN, LEVELS, SCALE_FLOOR, Lpm
 
 PAST, AHEAD, BLOCKS = 256, 96, 6  # the gate gives one set of weights per block

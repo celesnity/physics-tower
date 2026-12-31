@@ -128,6 +128,9 @@ def test_the_rows_of_a_mixed_step_are_those_drawn_alone() -> None:
         for k, x in one.items():
             if torch.is_tensor(x):
                 got = mixed[k][at : at + 2]
+                if x.dim() > 1 and got.shape[1] > x.shape[1]:  # padded to the widest machine
+                    assert not mixed["valid"][at : at + 2, x.shape[1] :].any()
+                    got = got[:, : x.shape[1]]
                 assert torch.allclose(got.float(), x.float(), 0, 0, equal_nan=True), k
     assert mixed["source"] == "+".join(names)
     assert len(set(names)) > 1 and len(mixed["step_s"].unique()) == len(set(names))
@@ -170,6 +173,7 @@ def test_a_gradient_that_is_not_finite_is_left_out(bad: float) -> None:
         for p in net.parameters():
             p.grad = torch.full_like(p, 7.0)
         net.weight.grad[0, 1] = value
-        assert train.guarded_step(net, opt) is moves
+        length = train.guarded_step(net, opt)
+        assert math.isfinite(length) is moves  # NaN: the step was left out
         assert torch.equal(net.weight, was) is not moves
     assert torch.isfinite(net.weight).all()
