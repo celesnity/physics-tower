@@ -50,7 +50,16 @@ We measured both on short runs of 12,000 steps, each against the same run withou
 
 One or two seeds are little evidence, and the two changes were not tested together. The past-only reference is the default because it is correct, not because of its score.
 
-A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`.
+A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`. After 100 such steps in a row the run stops with an error and writes no `weights.pt`.
+
+### Go on after a stop
+
+At every evaluation (`--eval-every`, 2,000 steps by default) the trainer writes `checkpoint.pt` to the run folder, in place of the one before. If the run is stopped, give the same command again with `--resume`. Steps after the last checkpoint are done again.
+
+- A resumed run ends with exactly the weights of a run that never stopped. We checked this on the CPU and on one GPU (Tesla T4, default size, 300 steps). Other GPUs may differ slightly.
+- All options but `--out` must stay the same, and so must the data and the kind of device. Otherwise the trainer says what differs and stops.
+- Without `--resume`, the trainer does not start in a folder that holds an unfinished run.
+- The checkpoint also holds the state of the optimizer, so it is about three times as large as `weights.pt`. It stays after the run and can then be deleted.
 
 ## Forecast
 
