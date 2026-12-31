@@ -21,7 +21,7 @@ pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-The tests and the small run below work without a GPU. A few slow tests compile the model; they run only with `V3_TRAIN_TESTS=1`.
+The tests and the small run below work without a GPU. A few slow tests compile the model; they run only with `PT_TRAIN_TESTS=1`. Two toy-learning tests are known failures and are marked `xfail`; together they take about eight minutes on four CPU cores.
 
 ## Train on a toy machine
 
@@ -70,10 +70,10 @@ A long run counts passes over the data instead of steps. Its windows draw their 
 - `--ema 0.999` keeps an average of the weights and saves it beside them as `weights-average.pt`.
 - `--keep-epochs 5` keeps the weights, the average and a checkpoint every five epochs, each in a folder of its own (`epoch-5`, `epoch-10`, ...).
 - `--far-limit K` leaves out of the loss the values further than `K` spreads from their past, so a few broken values do not steer the run. With `--log-every` the log gives the share left out (`far_share`).
-- `--save-every S` also writes `checkpoint.pt` every `S` steps, between evaluations. It holds the average and the draws too, so `--resume` goes on as above.
-- `--branch-from DIR --branch-steps S` starts a short run from the checkpoint in `DIR` (a run or an `epoch-*` folder) of another run with `--epochs`: its weights, average, optimiser and draws, with a learning rate of its own.
+- `--save-every S` also writes `checkpoint.pt` every `S` steps, between evaluations. It holds the average and the draws too, so `--resume` goes on from the last one.
+- `--branch-from PATH --branch-steps S` starts a short run from a `checkpoint.pt` of another run with `--epochs`, or from the folder that holds one (the run folder or an `epoch-*` folder). It takes the weights, and the average, optimiser and draws where the checkpoint has them, with a learning rate of its own.
 - `--log-every S` writes a line to `log.jsonl` every `S` steps. `--watch K` scores `K` sources on recordings that are learnt and on others every `--watch-every` steps, to see whether the model learns its data by heart.
-- `--workers 3` (the default) draws the batches in three processes, with the same windows as one process would draw.
+- `--workers 3` (the default on Linux) draws the batches in three processes, with the same windows as one process would draw. Elsewhere the default is 0, because the processes are started by fork.
 
 ```bash
 python -m physics_tower.train --source data/tiny@1 --out runs/tiny-long \

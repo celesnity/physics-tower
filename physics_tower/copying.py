@@ -9,7 +9,7 @@ import torch
 
 LOW = 8  # shortest lag in steps, half a patch: faster signals look like noise
 HIGH = 288  # longest lag: a day in steps of five minutes; at most half of a past of 256
-UNIT = 128  # the lag is told to the tower in this unit, as code-11 did
+UNIT = 128  # the lag is told to the tower in this unit, as the first version did
 CHECK = 96  # steps of the past on which a lag is judged, as many as are forecast
 TIE = 1e-4  # per step of lag: of two equal lags the shorter one
 LONGER = 256  # with more rows of past than this, short and long lags are judged alike

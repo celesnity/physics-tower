@@ -1,7 +1,6 @@
 """The path of single rows from commands to sensors (--response)."""
 
 import os
-import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +20,6 @@ from physics_tower.packing import pack, pack_long  # noqa: E402
 PATH = {"response": 16}
 SHORT = LpmConfig(**{**LONG.to_dict(), "recent": False, "cycle": 0, **PATH})
 WIDE = LpmConfig(**{**LARGE.to_dict(), **PATH})
-OWN = Path(__file__).resolve().parents[2]
 
 
 def short(**k: object) -> object:
@@ -256,33 +254,8 @@ def test_at_the_start_nothing_changes_and_then_every_weight_learns(tmp_path: Pat
     new.load_old(old.state_dict())  # weights without the path
 
 
-OLD = """
-import sys, pickle, torch; from pathlib import Path; sys.path[:0] = [sys.argv[1], sys.argv[1] + "/tests"]
-import physics_tower.model as M; assert sys.argv[1] in M.__file__; import physics_tower.train as T
-from test_past import *
-s, out = sources(Path(sys.argv[2])), []
-for config, make, lay in ((LARGE, ask(join_share=0.3, loss_recent=10.0, full_share=0.5), lambda b: pack_long(b, 16, 64)), (PLAIN, T.parse(["--source", "x", "--out", "y", "--copy", "--near", "64", "--batch-size", "16", "--machines", "4", "--random-past", "32"]), lambda b: b)):
-    m = shaken(config)
-    for k in range(2):
-        b = lay(draw(s, k, make, config)); m.zero_grad(); loss, _ = T.step_loss(m, b, make); loss.backward(); [b.pop(x, None) for x in ("window", "reads_at", "gives_at")]
-        out.append([b, loss.detach(), {n: p.grad.clone() for n, p in m.named_parameters() if p.grad is not None}])
-pickle.dump(out, open(sys.argv[3], "wb"))
-"""
-
-
-@pytest.mark.skipif(not (OWN / "code-21").is_dir(), reason="code-21 is not here")
-def test_without_the_option_a_step_is_that_of_code_21_bit_for_bit(tmp_path: Path) -> None:
-    got = []
-    for name in ("code-21", "code-23"):
-        subprocess.run([sys.executable, "-W", "ignore", "-c", OLD, str(OWN / name), str(tmp_path / name), str(tmp_path / f"{name}.out")], check=True, env={**os.environ, "PYTHONPATH": f"{OWN / name}:{os.environ.get('PYTHONPATH', '')}"})  # noqa: S603
-        got.append(pickle.loads((tmp_path / f"{name}.out").read_bytes()))  # noqa: S301
-    for (b, x, g), (c, y, h) in zip(*got, strict=True):
-        assert set(b) == set(c) and torch.equal(x, y) and set(g) == set(h) and all(torch.equal(g[k], h[k]) for k in g)
-        assert all(torch.equal(v.nan_to_num(-7), c[n].nan_to_num(-7)) if torch.is_tensor(v) else v == c[n] for n, v in b.items())
-
-
 def test_what_does_not_go_together_is_refused() -> None:
-    assert T.parse([*LINE, "--response", "16"]).response == 16 and T.LATER["response"] == str(T.parse(LINE).response)
+    assert T.parse([*LINE, "--response", "16"]).response == 16 and T.parse(LINE).response == 0
     for bad in (["--response", "4096"], ["--response", "-1"]):
         with pytest.raises(SystemExit):
             T.parse([*LINE, *bad])
@@ -312,7 +285,7 @@ def test_a_planted_error_is_caught(tmp_path: Path, name: str) -> None:
     """Plant it in a copy and run the tests above: one of them must fail."""
     import shutil
 
-    if os.environ.get("V3_PLANTED"):
+    if os.environ.get("PT_PLANTED"):
         pytest.skip("inside a planted copy")
     file, right, wrong = MISTAKES[name]
     here = tmp_path / "code"
@@ -320,6 +293,6 @@ def test_a_planted_error_is_caught(tmp_path: Path, name: str) -> None:
     text = (here / "physics_tower" / file).read_text()
     assert text.count(right) == 1
     (here / "physics_tower" / file).write_text(text.replace(right, wrong))
-    env = {**os.environ, "V3_PLANTED": "1", "PYTHONPATH": f"{here}:{os.environ.get('PYTHONPATH', '')}"}
+    env = {**os.environ, "PT_PLANTED": "1", "PYTHONPATH": f"{here}:{os.environ.get('PYTHONPATH', '')}"}
     out = subprocess.run([sys.executable, "-W", "ignore", "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", str(here / "tests/test_response.py"), "-k", "sum or future or hidden or rests or outside or packed or tap or measure or states"], env=env, capture_output=True, text=True)  # noqa: S603
     assert out.returncode == 1 and "AssertionError" in out.stdout, out.stdout[-2000:]

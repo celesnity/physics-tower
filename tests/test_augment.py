@@ -1,7 +1,6 @@
 """Other views of a recorded window: nothing without the option, nothing false with it."""
 
 import argparse
-import importlib.util
 import json
 import sys
 import warnings
@@ -24,7 +23,6 @@ from test_new_parts import CPU, KW, args, folder, tower  # noqa: E402
 CHANCES = ("P_STEP", "P_UNITS", "P_MIRROR", "P_FAULTS", "P_FEWER")
 FLOW, POWER, LEVEL, ROOM, PUMP, VALVE = range(6)  # rows of the plant below
 C, H = 64, 32  # context and horizon of ``args``
-OLD = Path(__file__).parents[2] / "code-8/physics_tower/train.py"
 EVERYTHING = dict(command_hide_share=0.5, name_hide_share=0.5, mask_blocks=True)
 
 
@@ -131,24 +129,6 @@ def same(a: dict, b: dict, keys: list | None = None) -> bool:
 
 
 # ------------------------------------------------------------------ nothing without it
-
-
-@pytest.mark.skipif(not OLD.exists(), reason="the code before this change is not beside it")
-@pytest.mark.parametrize("extra", [{}, EVERYTHING, {"pair_share": 0.7}, {"random_past": 16, "least_history": 32}])
-def test_without_the_option_a_batch_is_the_old_one_bit_for_bit(tmp_path: Path, extra: dict) -> None:
-    """The same arrays and the same state of the generator as the code before this change."""
-    spec = importlib.util.spec_from_file_location("old_train", OLD)
-    old = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(old)
-    config = LpmConfig(**KW, fitted=128, scale_rule="free", untold=True)
-    a, b = (m.Source(plant(tmp_path / n), "train", 1.0, config) for m, n in ((old, "a"), (T, "b"))
-            if (tmp_path / n).mkdir() is None)  # fmt: skip
-    r, q, s = (np.random.default_rng(5) for _ in range(3))
-    for _ in range(6):
-        x = old.make_batch([a], r, args(**extra), config, CPU, 16)
-        assert same(x, make_batch([b], q, args(**extra), config, CPU, 16))
-        assert same(x, make_batch([b], s, args(**extra, augment=[("other", 1.0)]), config, CPU, 16))
-        assert r.bit_generator.state == q.bit_generator.state == s.bit_generator.state
 
 
 def test_the_share_counts_windows_of_the_named_source_only(tmp_path: Path, views: list) -> None:

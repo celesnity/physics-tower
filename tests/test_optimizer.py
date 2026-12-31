@@ -1,10 +1,9 @@
-"""--optimizer muon: which weights go where, how far a step goes, the plan, the cut, a broken gradient, a run taken up again, compiled blocks. And --optimizer adamw is code-23."""
+"""--optimizer muon: which weights go where, how far a step goes, the plan, the cut, a broken gradient, a run taken up again, compiled blocks."""
 
 import copy
 import json
 import math
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -174,13 +173,9 @@ def test_the_options() -> None:
     for wrong in (["--muon-lr", "0.001"], ["--optimizer", "sgd"], ["--optimizer", "muon", "--muon-lr", "-1"]):
         with pytest.raises(SystemExit):
             asked(*wrong)
-    old = {k: v for k, v in T.settings(asked()).items() if k not in ("optimizer", "muon_lr")}  # as code-23 wrote it
-    assert T.same_run(old, T.settings(asked()))
-    assert not T.same_run(old, T.settings(asked("--optimizer", "muon")))
-    assert not T.same_run(T.settings(asked("--optimizer", "muon")), T.settings(asked("--optimizer", "muon", "--muon-lr", "0.001")))
 
 
-# ---------------------------------------------------------------- short runs: only with V3_TRAIN_TESTS=1
+# ---------------------------------------------------------------- short runs; the compiled one only with PT_TRAIN_TESTS=1
 def made(tmp_path: Path) -> list:
     x, u = walk(12, 720)
     return ["--source", str(write(tmp_path / "a", x, u)), "--device", "cpu", "--steps", "9", "--warmup", "3", "--batch-size", "8", "--width", "32", "--heads", "2", "--blocks", "3",
@@ -196,8 +191,8 @@ def test_a_run_cut_off_and_taken_up_again_ends_as_in_one_go(tmp_path: Path, monk
     line, real, calls = [*made(tmp_path), "--optimizer", "muon", "--muon-lr", "0.002", *fast], T.way_back, []
     if fast:  # as on the card: compiled blocks and the fused AdamW
         monkeypatch.setattr(T, "is_fast", lambda a, d: a.fast)
-        if os.environ.get("V3_TRAIN_TESTS") != "1":
-            pytest.skip("the compiler needs a minute: set V3_TRAIN_TESTS=1")
+        if os.environ.get("PT_TRAIN_TESTS", os.environ.get("V3_TRAIN_TESTS")) != "1":
+            pytest.skip("the compiler needs a minute: set PT_TRAIN_TESTS=1")
     T.main([*line, "--out", str(tmp_path / "one")])
 
     def cut(*a: object) -> torch.Tensor:
@@ -214,20 +209,3 @@ def test_a_run_cut_off_and_taken_up_again_ends_as_in_one_go(tmp_path: Path, monk
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
     start = Lpm(LpmConfig(**json.loads((tmp_path / "one" / T.CONFIG_FILE).read_text())["config"])).state_dict()
     assert a.keys() == start.keys()  # the compiler left the names alone
-
-
-OLD = Path(__file__).resolve().parents[2] / "code-23"
-SCRIPT = "import sys, json; sys.path.insert(0, sys.argv[1]); from physics_tower import train as T; assert 'code-23' in T.__file__; T.main(json.loads(sys.argv[2]))"
-
-
-@pytest.mark.skipif(not OLD.is_dir(), reason="code-23 is not here")
-@pytest.mark.parametrize("extra", [[], ["--response", "8"]])
-def test_adamw_is_code_23_bit_for_bit(tmp_path: Path, extra: list) -> None:
-    line = [*made(tmp_path), *extra]
-    T.main([*line, "--out", str(tmp_path / "new")])
-    subprocess.run([sys.executable, "-c", SCRIPT, str(OLD), json.dumps([*line, "--out", str(tmp_path / "old")])], check=True, capture_output=True, env={**os.environ, "PYTHONPATH": str(OLD)})  # noqa: S603
-    a, b = weights(tmp_path / "old"), weights(tmp_path / "new")
-    assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
-    T.main([*line, "--optimizer", "muon", "--out", str(tmp_path / "muon")])
-    c = weights(tmp_path / "muon")
-    assert not torch.equal(a["blocks.0.q_proj.weight"], c["blocks.0.q_proj.weight"])

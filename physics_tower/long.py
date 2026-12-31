@@ -29,7 +29,6 @@ import torch
 from physics_tower.model import FINE, LpmConfig, first_patch
 from physics_tower.packing import pack_long, patches_of
 
-OPTIONS = {"epochs": "0.0", "least_passes": "1.0", "most_passes": "50.0", "accumulate": "1", "token_budget": "0", "ema": "0.0", "branch_from": "None", "branch_steps": "0", "far_limit": "0.0"}  # at rest
 DRAWS = 20000  # of a past, for its mean length
 
 

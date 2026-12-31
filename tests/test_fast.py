@@ -1,4 +1,4 @@
-"""code-20 against code-19: the same batches, answers, losses and gradients, with less work."""
+"""Packed batches, worker processes and the compiled path: the same batches, answers, losses and gradients, with less work."""
 
 import argparse
 import os
@@ -202,7 +202,7 @@ def test_speed_options_do_not_make_another_run() -> None:
     assert a == b and "seed" in a
 
 
-@pytest.mark.skipif(os.environ.get("V3_TRAIN_TESTS") != "1", reason="the compiler needs a minute: set V3_TRAIN_TESTS=1")
+@pytest.mark.skipif(os.environ.get("PT_TRAIN_TESTS", os.environ.get("V3_TRAIN_TESTS")) != "1", reason="the compiler needs a minute: set PT_TRAIN_TESTS=1")
 def test_the_compiled_blocks_with_the_way_back_give_the_same_gradients(tmp_path: Path) -> None:
     """The whole compiler, with nothing and with everything computed again."""
     torch._dynamo.config.recompile_limit = 64
@@ -224,45 +224,3 @@ def test_the_compiled_blocks_with_the_way_back_give_the_same_gradients(tmp_path:
     for room in (1e9, 0.0):
         for x, y in zip(want, grads(room), strict=True):
             assert torch.allclose(x, y, rtol=2e-3, atol=1e-5)
-
-
-OLD = Path(__file__).resolve().parents[2] / "code-19"
-SCRIPT = """
-import sys, json; sys.path.insert(0, sys.argv[1]); from physics_tower import train as T; assert "code-19" in T.__file__
-line = json.loads(sys.argv[2]); print(json.dumps(T.settings(T.parse(line)))); sys.stdout.flush()
-if len(sys.argv) > 3: T.main(line)
-"""
-
-
-def old_code(line: list, train: bool) -> dict:
-    """Run code-19 with a command line; return its settings."""
-    import json
-    import subprocess
-
-    out = subprocess.run([sys.executable, "-c", SCRIPT, str(OLD), json.dumps(line), *["train"] * train], check=True, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(OLD)})  # noqa: S603
-    return json.loads(out.stdout.splitlines()[0])
-
-
-@pytest.mark.skipif(not OLD.is_dir(), reason="code-19 is not here")
-def test_a_state_of_code_19_belongs_to_the_same_run() -> None:
-    line = ["--source", "x", "--out", "y", "--refs", "7", "--copy"]
-    old, new = old_code(line, False), T.settings(T.parse(line))
-    assert old["refs_safe"] != new["refs_safe"] and T.same_run(old, new)
-    assert not T.same_run(old, new | {"cycle": "1536"}) and not T.same_run(old, new | {"seed": "1"}) and not T.same_run(old, new | {"refs_safe": __file__})
-
-
-@pytest.mark.skipif(not OLD.is_dir(), reason="code-19 is not here")
-def test_a_whole_run_ends_with_the_weights_of_code_19(tmp_path: Path) -> None:
-    for name, more in (("a", 0), ("b", 4)):
-        x, u = walk(10, 720, seed=more)
-        write(tmp_path / "made" / name, np.concatenate([x, *[x[..., :1] * (k + 2) for k in range(more)]], -1), u)
-    line = ["--source", str(tmp_path / "made/a"), "--source", str(tmp_path / "made/b"), "--refs-from", str(tmp_path / "made"), "--device", "cpu", "--steps", "12", "--warmup", "3",
-            "--batch-size", "16", "--machines", "4", "--width", "32", "--heads", "2", "--blocks", "4", "--context", "64", "--horizon", "32", "--eval-batches", "2", "--copy", "--near", "32",
-            "--refs", "4", "--augment", "a@0.5", "--random-past", "32", "--reference-until-forecast"]  # fmt: skip
-    new = T.main([*line, "--out", str(tmp_path / "new")])
-    old_code([*line, "--out", str(tmp_path / "old")], True)
-    a, b = (torch.load(tmp_path / n / "weights.pt") for n in ("old", "new"))
-    far = max(float((a[k] - b[k]).abs().max()) for k in a)
-    moved = max(float((a[k] - x).abs().max()) for k, x in M.Lpm(LpmConfig(**new["config"])).state_dict().items())
-    print("largest difference of a weight", far, "the weights moved up to", moved)
-    assert far < 1e-4 < moved

@@ -70,6 +70,7 @@ on from it when the same command is given with ``--resume``.
 import argparse
 import json
 import math
+import sys
 import time
 import warnings
 from ast import literal_eval
@@ -116,13 +117,13 @@ from physics_tower.packing import pack, pack_long, tokens
 from physics_tower.refs import Kin, shared_rows
 from physics_tower.sigreg import sigreg
 
-SAFE = Path(__file__).resolve().parents[1] / "safe.json"
 MAX_LEFT_OUT = 100  # steps in a row without a finite gradient, then the run stops
 LEFT_OUT = 0.2  # of the windows with hidden commands: the commands are left out
 SHORT_PAST = (32, 128)  # steps of past left to a window of --refs-short
 PIECE_SEEN = 0.25  # least share of values in a piece: some recordings end early
 ALL_NAMES = 0.5  # of the windows with hidden names: no name is kept
 MADE_UP = ("driven-", "wide-")  # folders of made-up machines: their zero points mean nothing
+WORKERS = 3 if sys.platform.startswith("linux") else 0  # feed.py forks; elsewhere the trainer draws
 
 
 def read_pairs(folder: Path, split: str) -> np.ndarray:
@@ -328,7 +329,7 @@ def to_check(pairs: list[tuple[Path, float]], config: LpmConfig) -> list[Source]
 def give_experience(sources: list[Source], safe: Path | None, prefixes: list[str], split: str) -> dict:
     """Give every source whose recordings are proven to fit its ``kin``; return the facts.
 
-    ``safe``: the checked list of ``loop/refs`` with the machine of every recording and what it
+    ``safe``: a checked list of folders with the machine of every recording and what it
     shares, and prefixes of folders that hold one machine each; ``prefixes``: more of these.
     Every other folder trains without experience.
     """
@@ -390,7 +391,7 @@ def other_machine(rng: np.random.Generator, src: Source) -> Source | None:
     return None
 
 
-GAP = 18  # most missing rows where two recordings meet; the exam leaves out so many
+GAP = 18  # most missing rows where two recordings meet
 
 
 def draw_older(  # noqa: PLR0913
@@ -1223,7 +1224,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--random-past-share", type=float, default=1.0,
                     help="share of the windows that --random-past shortens")  # fmt: skip
     ap.add_argument("--random-offset", type=float, default=0.0,
-                    help="share of the sensors of made-up machines that get another zero point")  # fmt: skip
+                    help="share of the sensors that get another zero point; only in folders named driven-* or wide-* (made-up machines, whose levels mean nothing)")  # fmt: skip
     ap.add_argument("--augment", action="append", default=[], type=name_share,
                     help="NAME@SHARE, folder name of a --source and the share of its windows that "
                     "are read as another recorder would have kept them")  # fmt: skip
@@ -1263,7 +1264,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--reference-until-forecast", action=argparse.BooleanOptionalAction, default=True,
                     help="the reference scale reads no step that is to be forecast")  # fmt: skip
     ap.add_argument("--channel-mask-share", type=float, default=0.0)
-    ap.add_argument("--command-hide-share", type=float, default=0.0)
+    ap.add_argument("--command-hide-share", type=float, default=0.0,
+                    help="share of the windows in which some commands lose their future; in a fifth of these they are left out")  # fmt: skip
     ap.add_argument("--split", type=int, default=0,
                     help="blocks that never see a future command; the later ones run twice, "
                     "without and with it")  # fmt: skip
@@ -1283,12 +1285,14 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the head corrects the fitted forecast or the last value")  # fmt: skip
     ap.add_argument("--averages", default="",
                     help="lengths in steps of slow averages of the commands, as 2,8,32")  # fmt: skip
-    ap.add_argument("--pair-share", type=float, default=0.0)
-    ap.add_argument("--pair-weight", type=float, default=0.0)
+    ap.add_argument("--pair-share", type=float, default=0.0,
+                    help="share of the batches of a folder with pairs that hold such pairs, see the docstring")  # fmt: skip
+    ap.add_argument("--pair-weight", type=float, default=0.0,
+                    help="weight of the error of the difference between the two forecasts of a pair")  # fmt: skip
     ap.add_argument("--machines", type=int, default=1, help="machines in one step")
     ap.add_argument("--keep-every", type=int, default=0,
                     help="keep the weights every so many steps, 0: only the last")  # fmt: skip
-    ap.add_argument("--workers", type=int, default=3, help="processes that draw batches, 0: none")
+    ap.add_argument("--workers", type=int, default=WORKERS, help="processes that draw batches, 0: none; by default 3 on Linux, 0 elsewhere")
     ap.add_argument("--pack", action=argparse.BooleanOptionalAction, default=True,
                     help="lay narrow machines and short memories side by side")  # fmt: skip
     ap.add_argument("--room", type=float, default=17.0,
@@ -1326,12 +1330,14 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
                     help="windows of one machine and one view that read one memory")  # fmt: skip
     ap.add_argument("--refs-wrong", action="store_true",
                     help="control: the pieces come from another machine of the same shape")  # fmt: skip
-    ap.add_argument("--refs-safe", type=Path, default=SAFE if SAFE.is_file() else None,
+    ap.add_argument("--refs-safe", type=Path, default=None,
                     help="checked list of the folders that may give experience")  # fmt: skip
     ap.add_argument("--refs-from", action="append", default=[],
                     help="directory whose folders hold one machine each, beside --refs-safe")  # fmt: skip
-    ap.add_argument("--name-hide-share", type=float, default=0.0)
-    ap.add_argument("--scale-rule", choices=("offset", "step", "free"), default="offset")
+    ap.add_argument("--name-hide-share", type=float, default=0.0,
+                    help="share of the windows in which all names or a random part of them are hidden")  # fmt: skip
+    ap.add_argument("--scale-rule", choices=("offset", "step", "free"), default="offset",
+                    help="how a series is scaled: offset (versions 1 and 2), step or free, see model.series_scale")  # fmt: skip
     ap.add_argument("--zero-names", action="store_true",
                     help="start the name table at zero")  # fmt: skip
     ap.add_argument("--predictor-blocks", type=int, default=4)
@@ -1432,22 +1438,6 @@ WHERE = ("out", "resume", "device", "workers", "pack", "room", "log_every", "wat
 def settings(args: argparse.Namespace) -> dict:
     """Return what must be equal for a run to go on: everything but where it runs."""
     return {k: str(v) for k, v in vars(args).items() if k not in WHERE}
-
-
-LATER = {"any_past": "False", "cycle": "0", "coarse": "0", "join_share": "0.0", "long_share": "0.0", "loss_recent": "1.0", "full_share": "0.0", "response": "0", "optimizer": "adamw", "muon_lr": "0.0"} | long.OPTIONS  # options of code-21, code-23 and code-25, at rest
-
-
-def same_run(a: dict, b: dict) -> bool:
-    """Compare two ``settings``; the list of safe folders may lie elsewhere if it is the same list.
-
-    An option that older code did not have counts as left at its default.
-    """
-    if set(a) != set(b):
-        a = {k: v for k, v in b.items() if k not in a and v == LATER.get(k)} | a
-    files = [Path(x.get("refs_safe", "")) for x in (a, b)]
-    if files[0] != files[1] and all(f.is_file() for f in files) and files[0].read_bytes() == files[1].read_bytes():
-        a, b = ({k: v for k, v in x.items() if k != "refs_safe"} for x in (a, b))
-    return a == b
 
 
 def describe(args: argparse.Namespace, folders: list[Path], device: torch.device) -> dict:
@@ -1627,7 +1617,7 @@ def main(argv: list[str] | None = None) -> dict:
                 own_tops(opt, args)
             if "numpy" in was:  # without one the draws follow --seed
                 rng.bit_generator.state = was["numpy"]
-            if average:
+            if average and "average" in was["progress"]:  # a run without --ema keeps none: the average begins here
                 average.load(was["progress"]["average"])
             print("branch from step", done, flush=True)
         del was
@@ -1711,7 +1701,7 @@ def main(argv: list[str] | None = None) -> dict:
         progress["in_a_row"] = 0 if taken else progress["in_a_row"] + 1
         if progress["in_a_row"] >= MAX_LEFT_OUT:
             raise RuntimeError(f"stopped at step {step + 1}: the gradient was not finite for {MAX_LEFT_OUT} steps in a row")
-        if average:
+        if average and taken:  # a step left out does not move the average
             average.follow(model)
         if args.log_every:
             losses.append(loss)

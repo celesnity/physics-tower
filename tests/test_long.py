@@ -228,12 +228,6 @@ def test_what_does_not_go_together_is_refused() -> None:
     assert (a.epochs, a.accumulate, a.token_budget, a.ema, a.most_passes) == (20, 4, 60000, 0.999, 50)
 
 
-def test_a_run_of_before_goes_on(tmp_path: Path) -> None:
-    now = T.settings(T.parse(LINE))
-    old = {k: v for k, v in now.items() if k not in L.OPTIONS}
-    assert T.same_run(old, now) and not T.same_run(old, now | {"accumulate": "4"})
-
-
 def test_a_long_run_trains_stops_and_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = sources(tmp_path)
     line = [*[x for y in s for x in ("--source", str(y.path))], *LINE[4:-2], "--coarse", "64", "--device", "cpu", "--warmup", "2", "--width", "32", "--heads", "2", "--blocks", "4", "--eval-batches", "1",
@@ -288,3 +282,8 @@ def test_a_long_run_trains_stops_and_goes_on(tmp_path: Path, monkeypatch: pytest
     steps = [x for x in map(json.loads, (tmp_path / "on/log.jsonl").read_text().splitlines()) if "loss" in x]
     assert [x["epoch"] for x in steps] == [1.5, 2.0] and steps[0]["lr"] < steps[1]["lr"] or steps[0]["lr"] > 0
     assert json.loads((tmp_path / "on/epoch-1.5/lpm.json").read_text())["step"] == 1
+
+    torch.save({"progress": {"step": done["progress"]["step"]}, "model": done["model"]}, tmp_path / "bare.pt")  # a run without --ema: the average begins at the branch
+    more = ["--branch-from", str(tmp_path / "bare.pt"), "--branch-steps", "2", "--warmup", "1", "--out", str(tmp_path / "bare")]
+    T.main([*[x for x in line if x not in ("--keep-epochs",)][: line.index("--keep-epochs")], *line[line.index("--keep-epochs") + 2 :], *more])
+    assert (tmp_path / "bare/weights-average.pt").exists()

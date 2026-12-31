@@ -99,7 +99,7 @@ def test_without_the_option_nothing_changes(tmp_path: Path) -> None:
     assert not config.copy and not any("copy" in k for k in tower().state_dict())
 
 
-EXPECTED = (-4923.1841, 37.52406)  # sums from code-11
+EXPECTED = (-4923.1841, 37.52406)  # sums from the first version
 
 
 def wave(period: int, steps: int) -> torch.Tensor:
