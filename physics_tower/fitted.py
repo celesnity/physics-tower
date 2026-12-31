@@ -1,11 +1,11 @@
-"""A small linear machine model, fitted on the past of one window, no trained weights.
+"""A small linear machine model, fitted on the past of one window, without trained weights.
 
 The next change of every sensor is a linear function of the sensors now, of the commands
 of the coming step and of some steps before it. The fit shrinks towards "nothing
 changes". Several strengths of shrinking, with and without the last change of the sensors
 as an input, forecast the last steps of the past; the best of them, or the last value
-held, is fitted again on the whole past and rolled forward. The gate offers the result as
-one of its answers: on a machine the tower has never seen, this model has seen the past.
+held, is fitted again on the whole past and rolled forward. The tower reads the result as
+an input: on a machine it has never seen, this model has seen the past of that machine.
 """
 
 import torch
@@ -85,9 +85,9 @@ def _fit_and_roll(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return forecasts ``(B, 2, H, S)`` with and without the plan, and the check errors.
 
-    ``past`` ``(B, L, S)``, ``commands`` ``(B, L + H, U)``. The errors ``(B, S, 2)`` of
-    the chosen candidate and of the last value held are those over the last ``check``
-    steps of the past, in spreads of the past.
+    ``past`` ``(B, L, S)``, ``commands`` ``(B, L + H, U)``. The errors ``(B, S, 2)`` of the
+    chosen candidate and of the last value held are those over the last ``check`` steps of
+    the past, in spreads of the past.
     """
     dt, dev = torch.float64, past.device
     past, commands = past.to(dt), commands.to(dt)
@@ -110,7 +110,7 @@ def _fit_and_roll(
     low, high = (low - room)[:, None, None], (high + room)[:, None, None]
 
     def lagged(v: torch.Tensor, start: int, stop: int) -> torch.Tensor:
-        """Return the command inputs and the constant, steps ``start`` to ``stop``."""
+        """Return the command inputs and the constant of the steps ``start`` to ``stop``."""
         t = torch.arange(start, stop, device=dev)
         parts = [v[:, (t + 1 - k).clamp(min=0)] for k in LAGS]
         return torch.cat([*parts, torch.ones_like(v[:, t, :1])], -1)
@@ -154,8 +154,8 @@ def fit_forecast(
 ) -> dict[str, torch.Tensor]:
     """Return the fitted model's forecasts of a batch of windows.
 
-    ``past`` ``(B, V, L)`` and ``future`` ``(B, V, H)`` hold every series, NaN where a
-    value is missing; ``role`` ``(B, V)``. Of ``future`` only the known commands are read.
+    ``past`` ``(B, V, L)`` and ``future`` ``(B, V, H)`` hold every series, NaN where a value
+    is missing; ``role`` ``(B, V)``. Of ``future`` only the known commands are read.
     ``fit`` ``(B, V, H)`` follows them, ``fit_free`` holds each command at its last past
     value. ``fit_ok`` ``(B, V)``: a sensor with a value in the past. ``fit_check``
     ``(B, V, 2)``: error of the chosen model and of the last value held over the last

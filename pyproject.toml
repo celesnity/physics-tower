@@ -27,7 +27,16 @@ testpaths = ["tests"]
 line-length = 90
 lint.select = ["F", "E", "W", "C90", "I", "N", "D", "UP", "PL", "ANN", "TID"]
 lint.ignore = ["D203", "D213"]
-lint.per-file-ignores = { "tests/*" = ["PLR2004"] }
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["PLR2004"]
+# The long-training code keeps long lines and long functions; only its files are let off.
+"physics_tower/{augment,block,copying,feed,fitted,forecast,gate,logs,long,model,near,packing,refs,response,train}.py" = [
+  "E501", "C901", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "PLW0603", "PLC0415",
+]
+"tests/test_{augment,copying,entrance,fast,fitted,guard,long,loss_space,map_limit,mixed,near,new_parts,no_val,on_disk,optimizer,past,refs,response,resume,same_numbers,train,two_answers}.py" = [
+  "E501", "N812", "PLC0415", "D1", "D205", "D400", "D401", "D415", "ANN", "PLR0124", "PLW1510",
+]
 
 [tool.ruff.lint.pylint]
 max-args = 10

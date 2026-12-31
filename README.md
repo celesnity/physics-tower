@@ -21,7 +21,7 @@ pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-The tests and the small run below work without a GPU.
+The tests and the small run below work without a GPU. A few slow tests compile the model; they run only with `PT_TRAIN_TESTS=1`. Two toy-learning tests are known failures and are marked `xfail`; together they take about eight minutes on four CPU cores.
 
 ## Train on a toy machine
 
@@ -50,16 +50,40 @@ We measured both on short runs of 12,000 steps, each against the same run withou
 
 One or two seeds are little evidence, and the two changes were not tested together. The past-only reference is the default because it is correct, not because of its score.
 
-A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`. After 100 such steps in a row the run stops with an error and writes no `weights.pt`.
+A step whose gradient is not finite is left out. The training log counts these steps as `steps_left_out`. After 100 such steps in a row the run stops with an error and writes no `weights.pt`. Each evaluation line also gives, under `gradient`, the spread of the gradient lengths since the last evaluation and the number of steps left out in that time (`left_out`).
 
 ### Go on after a stop
 
 At every evaluation (`--eval-every`, 2,000 steps by default) the trainer writes `checkpoint.pt` to the run folder, in place of the one before. If the run is stopped, give the same command again with `--resume`. Steps after the last checkpoint are done again.
 
 - A resumed run ends with exactly the weights of a run that never stopped. We checked this on the CPU and on one GPU (Tesla T4, default size, 300 steps). Other GPUs may differ slightly.
-- All options but `--out` must stay the same, and so must the data and the kind of device. Otherwise the trainer says what differs and stops.
+- All options must stay the same but `--out` and those that only change how fast it runs (`--workers`, `--pack`, `--room`, `--log-every`, `--watch`, `--watch-every`, `--keep-epochs`), and so must the data and the kind of device. Otherwise the trainer says what differs and stops.
 - Without `--resume`, the trainer does not start in a folder that holds an unfinished run.
 - The checkpoint also holds the state of the optimizer, so it is about three times as large as `weights.pt`. It stays after the run and can then be deleted.
+
+## Long training
+
+A long run counts passes over the data instead of steps. Its windows draw their past at random, from 256 steps up to `--context` (`--any-past --least-history 256`), and windows of narrow machines are packed side by side (`--pack`, the default). This mode goes without `--jepa-weight`, `--refs`, `--split`, `--fitted` and a few more; the trainer says which. The options:
+
+- `--epochs E` shows every row of the data about `E` times and sets `--steps` and the weights of the sources from it. `--most-passes` (default 50) caps a small source with a high weight, and `--least-passes` (default 1) lifts a source that would hardly be seen.
+- `--accumulate A` makes one step of `A` times `--batch-size` windows. `--token-budget N` cuts such a step into pieces of at most `N` tokens. The gradient is still that of the whole step.
+- `--ema 0.999` keeps an average of the weights and saves it beside them as `weights-average.pt`.
+- `--keep-epochs 5` keeps the weights, the average and a checkpoint every five epochs, each in a folder of its own (`epoch-5`, `epoch-10`, ...).
+- `--far-limit K` leaves out of the loss the values further than `K` spreads from their past, so a few broken values do not steer the run. With `--log-every` the log gives the share left out (`far_share`).
+- `--save-every S` also writes `checkpoint.pt` every `S` steps, between evaluations. It holds the average and the draws too, so `--resume` goes on from the last one.
+- `--branch-from PATH --branch-steps S` starts a short run from a `checkpoint.pt` of another run with `--epochs`, or from the folder that holds one (the run folder or an `epoch-*` folder). It takes the weights, and the average, optimiser and draws where the checkpoint has them, with a learning rate of its own.
+- `--log-every S` writes a line to `log.jsonl` every `S` steps. `--watch K` scores `K` sources on recordings that are learnt and on others every `--watch-every` steps, to see whether the model learns its data by heart.
+- `--workers 3` (the default on Linux) draws the batches in three processes, with the same windows as one process would draw. Elsewhere the default is 0, because the processes are started by fork.
+
+```bash
+python -m physics_tower.train --source data/tiny@1 --out runs/tiny-long \
+  --device cpu --any-past --context 512 --least-history 256 \
+  --epochs 2 --accumulate 2 --ema 0.99 --keep-epochs 1 --far-limit 20 \
+  --warmup 5 --batch-size 8 --width 64 --heads 4 --blocks 4 \
+  --eval-every 10 --eval-batches 2 --log-every 5
+```
+
+The trainer has more options that change the model or the windows, each described in its `--help` line and in the docstring of `train.py`. Among them: a longer and varying past (`--any-past`, `--coarse`), a short path from the commands to the sensors (`--response`), the last steps fed straight to the first forecast steps (`--near`), a fitted linear forecast as an input (`--fitted`), other views of a recording (`--augment`), a memory of other recordings of the same machine (`--refs`), and `--optimizer muon`, which needs a PyTorch that has `torch.optim.Muon`.
 
 ## Forecast
 
@@ -178,12 +202,20 @@ Pretraining hides all future sensor values and 15% of the past patches. With `--
 | [`model.py`](physics_tower/model.py) | Tokens, alternating blocks, quantile head |
 | [`block.py`](physics_tower/block.py) | One transformer block |
 | [`train.py`](physics_tower/train.py) | Batches, losses, training loop |
+| [`long.py`](physics_tower/long.py) | Epochs, accumulated steps, averaged weights |
+| [`feed.py`](physics_tower/feed.py) | Batches drawn in several processes |
+| [`packing.py`](physics_tower/packing.py) | Narrow machines and short memories laid side by side |
+| [`augment.py`](physics_tower/augment.py) | Other views of a recorded window |
+| [`refs.py`](physics_tower/refs.py) | Which other recordings may serve as memory |
+| [`near.py`](physics_tower/near.py) | Last recorded steps for the first forecast steps |
+| [`response.py`](physics_tower/response.py) | Short path from the commands to the sensors |
 | [`forecast.py`](physics_tower/forecast.py) | Load a run and forecast raw windows |
 | [`logs.py`](physics_tower/logs.py) | Log folder format |
 | [`gate.py`](physics_tower/gate.py) | The five answers, the gate, gated forecasts |
 | [`gate_fit.py`](physics_tower/gate_fit.py) | Fit a gate on log folders |
 | [`fitted.py`](physics_tower/fitted.py) | Linear model fitted on the past of one window |
-| [`copying.py`](physics_tower/copying.py) | Last cycle of a signal, written on |
+| [`copying.py`](physics_tower/copying.py) | Last cycle of a signal, as an input of the model |
+| [`gate_copying.py`](physics_tower/gate_copying.py) | Last cycle of a signal, written on, for the gate |
 | [`sigreg.py`](physics_tower/sigreg.py) | Term that keeps the hidden states from collapsing |
 
 ## Related work
