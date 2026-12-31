@@ -83,6 +83,26 @@ To ask a what-if question, change the `future` of a command and forecast again.
 
 A source is a folder with `train.npz`, `val.npz` and `manifest.json`. [`logs.py`](physics_tower/logs.py) describes the fields and checks them. [`make_tiny_logs.py`](examples/make_tiny_logs.py) writes a complete example. Episodes need at least 352 steps at the default sizes, and gaps are NaN. The trainer reads the first 16 signals, sensors before commands, and drops the rest without a message. Raise `--max-series` for a larger machine. Train on healthy operation only if you plan to detect faults from the forecast error.
 
+### A real machine: MetroPT2
+
+[MetroPT2](https://zenodo.org/records/7766691) is a public recording of a train compressor, three months at about one row per second (CC BY 4.0). Download `MetroPT2.csv` (1.2 GB) and convert it:
+
+```bash
+mkdir -p data/metropt2
+curl -L -o data/metropt2/MetroPT2.csv \
+  "https://zenodo.org/api/records/7766691/files/MetroPT2.csv/content"
+python examples/convert_metropt2.py data/metropt2/MetroPT2.csv data/metropt2
+```
+
+This writes 753 episodes for training and 147 for validation, each of two hours in steps of 10 seconds, with four sensors and one command. Then train with `--source data/metropt2@1`.
+
+- Both reported failures are left out, with two hours before and after.
+- `Oil_level`, `Caudal_impulses`, `Flowmeter` and `Pressure_switch` are left out, because they change almost only in exactly those hours and so give away the failures.
+- `TP2` is left out. It is near 0 except while the compressor runs, so windows that hide those minutes have almost no spread and dominate the loss.
+- The controller switches the compressor on near 8.07 bar and off near 10.13 bar. The planned command therefore tells the model part of the future pressure.
+
+[`convert_metropt2.py`](examples/convert_metropt2.py) lists the other columns that it leaves out, and why.
+
 ## The gate
 
 A tower is not always the best answer. On a machine that repeats a cycle, or one that is nearly linear, something simpler can be closer. The gate is a small network behind a trained tower. For every sensor and every sixth of the forecast it mixes five answers:
